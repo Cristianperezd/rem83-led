@@ -1,6 +1,6 @@
 [package]
 name = "rem83-led"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 description = "RGB lighting control for the REM83 keyboard (Sinowealth 258A:0049)"
 license = "MIT"
