@@ -87,7 +87,13 @@ fn effect_color(mode: u8, p: ModeParams, x: f32, y: f32, key: u32, t: f32) -> Co
     }
     let sp = 0.25 + p.speed as f32 * 0.35;
     let tt = t * sp;
-    let base_hue = |h: f32| -> (f32, f32) { if p.colorful { (h.rem_euclid(1.0), 0.85) } else { (0.55, 0.55) } };
+    let fixed = COLORS.get(p.color as usize).map(|(_, [r, g, b])| Hsva::from(Color32::from_rgb(*r, *g, *b)));
+    let base_hue = |h: f32| -> (f32, f32) {
+        match fixed {
+            Some(c) => (c.h, c.s),
+            None => (h.rem_euclid(1.0), 0.85),
+        }
+    };
     let dx = x - 0.5;
     let dy = (y - 0.5) * 0.4;
     let dist = (dx * dx + dy * dy).sqrt();
@@ -220,7 +226,7 @@ enum UpdateState {
 
 impl App {
     fn new() -> Self {
-        let p = ModeParams { brightness: 4, speed: 2, colorful: true };
+        let p = ModeParams { brightness: 4, speed: 2, color: RAINBOW };
         let mut app = Self {
             kb: None,
             cfg: None,
@@ -459,7 +465,7 @@ impl App {
             if selected { Color32::WHITE } else { Color32::from_gray(215) },
         );
         // Mini preview: strip of 10 "keys"
-        let p = if selected { self.params } else { ModeParams { brightness: 4, speed: 2, colorful: true } };
+        let p = if selected { self.params } else { ModeParams { brightness: 4, speed: 2, color: RAINBOW } };
         let n = 10;
         let strip = Rect::from_min_size(rect.left_bottom() + vec2(12.0, -20.0), vec2(w - 24.0, 9.0));
         let kw = strip.width() / n as f32;
@@ -495,9 +501,7 @@ impl App {
                     segmented(ui, &mut self.params.speed, &["0", "1", "2", "3", "4"]);
                     ui.add_space(4.0);
                     ui.label(RichText::new("Color").color(TEXT_DIM));
-                    let mut c = self.params.colorful as u8;
-                    segmented(ui, &mut c, &["Fixed color", "Rainbow"]);
-                    self.params.colorful = c == 1;
+                    color_picker(ui, &mut self.params.color);
                 });
 
                 ui.add_space(12.0);
@@ -515,6 +519,42 @@ impl App {
                 }
             });
     }
+}
+
+/// One swatch per palette color plus rainbow.
+fn color_picker(ui: &mut egui::Ui, value: &mut u8) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let n = COLORS.len() + 1;
+        let d = ((ui.available_width() - 6.0 * (n as f32 - 1.0)) / n as f32).min(28.0);
+        for c in (0..COLORS.len() as u8).chain([RAINBOW]) {
+            let (rect, resp) = ui.allocate_exact_size(vec2(d, d), Sense::click());
+            let painter = ui.painter();
+            let center = rect.center();
+            let r = d / 2.0 - 3.0;
+            match COLORS.get(c as usize) {
+                Some((_, [red, g, b])) => {
+                    painter.circle_filled(center, r, Color32::from_rgb(*red, *g, *b));
+                }
+                None => {
+                    // Rainbow: a ring of hues.
+                    for i in 0..24 {
+                        let a = i as f32 / 24.0 * std::f32::consts::TAU;
+                        let col = Color32::from(Hsva::new(i as f32 / 24.0, 0.85, 1.0, 1.0));
+                        painter.circle_filled(center + vec2(a.cos(), a.sin()) * r * 0.6, r * 0.45, col);
+                    }
+                }
+            }
+            if *value == c {
+                painter.circle_stroke(center, r + 2.5, Stroke::new(2.0_f32, Color32::WHITE));
+            } else if resp.hovered() {
+                painter.circle_stroke(center, r + 2.5, Stroke::new(1.0_f32, TEXT_DIM));
+            }
+            if resp.on_hover_text(color_name(c)).clicked() {
+                *value = c;
+            }
+        }
+    });
 }
 
 fn segmented(ui: &mut egui::Ui, value: &mut u8, labels: &[&str]) {
