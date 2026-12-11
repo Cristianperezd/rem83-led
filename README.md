@@ -5,7 +5,8 @@
 <h1>REM83 LED</h1>
 
 <p>Open-source RGB lighting control for the REM83 keyboard on Windows.<br>
-No vendor software, no background services, no telemetry.</p>
+No vendor software, no background services, no telemetry.<br>
+The only network access is the optional update check against GitHub.</p>
 
 <p>
 <a href="https://github.com/Cristianperezd/rem83-led/releases/latest"><img src="https://img.shields.io/github/v/release/Cristianperezd/rem83-led?style=flat-square&label=release&color=6e56cf" alt="Latest release"></a>
@@ -37,6 +38,7 @@ settings to the keyboard's own memory, so they persist without the app running.
 - **Brightness and speed** control (five levels each), with rainbow or single-color variants.
 - **Live preview** of the selected effect on a rendered 75% layout before applying it.
 - **Automatic backups** of the keyboard's original configuration, restorable at any time.
+- **Updates from the app**: checks GitHub for new releases and installs them with one click (can be turned off).
 - **Command-line interface** for scripting and shortcuts.
 - **Single executable** of a few megabytes with no runtime dependencies.
 
@@ -88,6 +90,8 @@ The same executable provides a command-line interface when called with arguments
 | `rem83-led modes` | List the available effects and their numbers. |
 | `rem83-led set <mode> [brightness] [speed] [fixed\|rainbow]` | Apply an effect. Brightness and speed range from `0` to `4`. |
 | `rem83-led restore <file.bin>` | Write a previously saved backup back to the keyboard. |
+| `rem83-led update [--check]` | Install the latest release, or only check for one. |
+| `rem83-led version` | Print the installed version. |
 
 ```powershell
 # Rainbow effect at full brightness and medium speed
