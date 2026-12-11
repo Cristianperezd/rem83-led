@@ -4,6 +4,18 @@ All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/) and the format is based on
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.1.4] - 2026-12-11
+
+### Added
+- Updates from the app. At start-up it checks GitHub for a newer release and shows an
+  **Update to x.y.z** button with a link to what's new. The download is checked against the
+  release's `SHA256SUMS.txt`; an installed copy runs the new installer silently, a portable copy
+  replaces its own exe. Then the app restarts.
+- Version menu in the status bar: check now, turn the start-up check off, open the releases.
+- `rem83-led update` (install the latest release) and `rem83-led update --check`, `rem83-led version`.
+
+Only GitHub is contacted, and nothing about you or the keyboard is sent.
+
 ## [0.1.3] - 2026-12-11
 
 ### Fixed
@@ -58,6 +70,7 @@ First public release.
 - `probe` binary that lists the keyboard's HID interfaces without sending anything.
 - Inno Setup installer and portable executable, built and published by GitHub Actions.
 
+[0.1.4]: https://github.com/Cristianperezd/rem83-led/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/Cristianperezd/rem83-led/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/Cristianperezd/rem83-led/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/Cristianperezd/rem83-led/compare/v0.1.0...v0.1.1
