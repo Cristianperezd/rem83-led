@@ -1,38 +1,227 @@
 use crate::protocol::*;
-use eframe::egui;
+use eframe::egui::{
+    self, ecolor::Hsva, vec2, Align, Color32, Layout, Rect, RichText, Rounding,
+    Sense, Stroke,
+};
+use std::sync::Arc;
+
+// ---------- Paleta ----------
+const BG: Color32 = Color32::from_rgb(13, 14, 19);
+const PANEL: Color32 = Color32::from_rgb(21, 23, 31);
+const CARD: Color32 = Color32::from_rgb(28, 31, 42);
+const CARD_HOVER: Color32 = Color32::from_rgb(36, 40, 54);
+const BORDER: Color32 = Color32::from_rgb(45, 49, 66);
+const ACCENT: Color32 = Color32::from_rgb(132, 94, 255);
+const TEXT_DIM: Color32 = Color32::from_rgb(140, 146, 168);
+const OK: Color32 = Color32::from_rgb(64, 214, 140);
+const BAD: Color32 = Color32::from_rgb(255, 92, 112);
+const KEY_OFF: Color32 = Color32::from_rgb(30, 33, 44);
 
 pub fn run() -> anyhow::Result<()> {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([420.0, 380.0])
-            .with_title("R83 LED"),
-        ..Default::default()
-    };
-    eframe::run_native("R83 LED", options, Box::new(|_| Ok(Box::new(App::new()))))
-        .map_err(|e| anyhow::anyhow!("{e}"))
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([900.0, 720.0])
+        .with_min_inner_size([720.0, 640.0])
+        .with_title("REM83 LED");
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
+        viewport = viewport.with_icon(Arc::new(icon));
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    eframe::run_native(
+        "REM83 LED",
+        options,
+        Box::new(|cc| {
+            apply_theme(&cc.egui_ctx);
+            Ok(Box::new(App::new()))
+        }),
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))
 }
+
+fn apply_theme(ctx: &egui::Context) {
+    let mut style = (*ctx.style()).clone();
+    let mut v = egui::Visuals::dark();
+    v.panel_fill = BG;
+    v.window_fill = PANEL;
+    v.extreme_bg_color = PANEL;
+    v.selection.bg_fill = ACCENT;
+    v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    v.hyperlink_color = ACCENT;
+    let r = Rounding::same(8.0);
+    for w in [
+        &mut v.widgets.noninteractive,
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        w.rounding = r;
+    }
+    v.widgets.inactive.weak_bg_fill = CARD;
+    v.widgets.inactive.bg_fill = CARD;
+    v.widgets.hovered.weak_bg_fill = CARD_HOVER;
+    v.widgets.hovered.bg_fill = CARD_HOVER;
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    style.visuals = v;
+    style.spacing.item_spacing = vec2(8.0, 8.0);
+    style.spacing.button_padding = vec2(12.0, 6.0);
+    ctx.set_style(style);
+}
+
+// ---------- Simulación de efectos para la vista previa ----------
+
+fn hash(a: u32, b: u32) -> f32 {
+    let mut h = a.wrapping_mul(0x9E37_79B9) ^ b.wrapping_mul(0x85EB_CA6B);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    (h & 0xFFFF) as f32 / 65535.0
+}
+
+/// Color aproximado de una tecla. `x`, `y` normalizados 0..1, `t` en segundos.
+fn effect_color(mode: u8, p: ModeParams, x: f32, y: f32, key: u32, t: f32) -> Color32 {
+    if mode == 0 || p.brightness == 0 {
+        return KEY_OFF;
+    }
+    let sp = 0.25 + p.speed as f32 * 0.35;
+    let tt = t * sp;
+    let base_hue = |h: f32| -> (f32, f32) { if p.colorful { (h.rem_euclid(1.0), 0.85) } else { (0.55, 0.55) } };
+    let dx = x - 0.5;
+    let dy = (y - 0.5) * 0.4;
+    let dist = (dx * dx + dy * dy).sqrt();
+
+    let (hue, sat, val) = match mode {
+        1 => { let (h, s) = base_hue(x * 0.9); (h, s, 1.0) }
+        2 => { let (h, s) = base_hue(tt * 0.15); (h, s, 0.15 + 0.85 * (0.5 + 0.5 * (tt * 2.5).sin())) }
+        3 | 0x0B => { let (h, s) = base_hue(x - tt * 0.5); (h, s, 1.0) }
+        6 | 0x0F | 0x12 => {
+            let ang = dy.atan2(dx) / std::f32::consts::TAU;
+            let (h, s) = base_hue(ang + tt * 0.4 + if mode == 0x12 { dist } else { 0.0 });
+            (h, s, 1.0)
+        }
+        0x10 => { let (h, s) = base_hue(y * 0.6 - tt * 0.5); (h, s, 1.0) }
+        5 | 8 | 0x0C => {
+            let slot = (tt * 3.0) as u32;
+            let phase = (tt * 3.0).fract();
+            let lit = hash(key, slot) > 0.82;
+            let (h, s) = base_hue(hash(key, slot + 7));
+            (h, s, if lit { 1.0 - phase } else { 0.06 })
+        }
+        7 | 0x11 | 0x13 => {
+            let w = (dist * 14.0 - tt * 6.0).sin() * 0.5 + 0.5;
+            let (h, s) = base_hue(dist * 1.5 - tt * 0.3);
+            (h, s, w.powf(2.0))
+        }
+        0x0D => { let (h, s) = base_hue(x - tt * 0.3); (h, s, 0.5 + 0.5 * (x * 12.0 - tt * 5.0).sin()) }
+        4 | 9 | 0x0A | 0x0E => {
+            let pos = (tt * 0.6).rem_euclid(1.3) - 0.15;
+            let d = (x - pos).abs();
+            let (h, s) = base_hue(x + tt * 0.2);
+            (h, s, (1.0 - d * 6.0).clamp(0.05, 1.0))
+        }
+        _ => { let (h, s) = base_hue(x + y * 0.3 - tt * 0.4); (h, s, 1.0) }
+    };
+    let bright = p.brightness as f32 / 4.0;
+    let c = Color32::from(Hsva::new(hue, sat, (val * bright).clamp(0.0, 1.0), 1.0));
+    lerp(KEY_OFF, c, (val * bright).clamp(0.0, 1.0).max(0.25))
+}
+
+fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
+    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+}
+
+/// Distribución 75 % (anchos en unidades de tecla; total 16 por fila).
+const LAYOUT: &[&[f32]] = &[
+    &[1.0; 16],
+    &[1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 2., 1.],
+    &[1.5, 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1.5, 1.],
+    &[1.75, 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 2.25, 1.],
+    &[2.25, 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1.75, 1., 1.],
+    &[1.25, 1.25, 1.25, 6.25, 1., 1., 1., 1., 1., 1.],
+];
+
+fn draw_keyboard(ui: &mut egui::Ui, mode: u8, p: ModeParams, t: f32, height: f32) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, Rounding::same(16.0), PANEL);
+    painter.rect_stroke(rect, Rounding::same(16.0), Stroke::new(1.0_f32, BORDER));
+
+    let pad = 18.0;
+    let inner = rect.shrink(pad);
+    let unit = (inner.width() / 16.0).min(inner.height() / 6.0);
+    let kb_w = unit * 16.0;
+    let kb_h = unit * 6.0;
+    let origin = inner.center() - vec2(kb_w, kb_h) / 2.0;
+    let gap = (unit * 0.1).max(2.0);
+
+    // Brillo suave alrededor del teclado + carcasa oscura
+    let case = Rect::from_min_size(origin, vec2(kb_w, kb_h)).expand(8.0);
+    if mode != 0 && p.brightness > 0 {
+        let glow = effect_color(mode, p, 0.5, 0.5, 999, t);
+        for i in 1..=4 {
+            let a = 0.05 / i as f32;
+            painter.rect_filled(case.expand(i as f32 * 5.0), Rounding::same(14.0 + i as f32 * 5.0), glow.gamma_multiply(a));
+        }
+    }
+    painter.rect_filled(case, Rounding::same(12.0), Color32::from_rgb(17, 18, 24));
+    painter.rect_stroke(case, Rounding::same(12.0), Stroke::new(1.0_f32, BORDER));
+
+    let mut key = 0u32;
+    for (row, widths) in LAYOUT.iter().enumerate() {
+        let mut x = 0.0;
+        for w in *widths {
+            let r = Rect::from_min_size(
+                origin + vec2(x * unit, row as f32 * unit),
+                vec2(w * unit, unit),
+            )
+            .shrink(gap / 2.0);
+            let nx = (x + w / 2.0) / 16.0;
+            let ny = (row as f32 + 0.5) / 6.0;
+            let c = effect_color(mode, p, nx, ny, key, t);
+            painter.rect_filled(r, Rounding::same(unit * 0.16), c);
+            painter.rect_filled(
+                r.shrink(unit * 0.12).translate(vec2(0.0, -unit * 0.04)),
+                Rounding::same(unit * 0.12),
+                lerp(c, Color32::BLACK, 0.18),
+            );
+            x += w;
+            key += 1;
+        }
+    }
+}
+
+// ---------- App ----------
 
 struct App {
     kb: Option<Keyboard>,
     cfg: Option<LightingConfig>,
     mode: u8,
     params: ModeParams,
+    applied: (u8, ModeParams),
     backed_up: bool,
-    status: String,
+    status: (String, bool),
 }
 
 impl App {
     fn new() -> Self {
+        let p = ModeParams { brightness: 4, speed: 2, colorful: true };
         let mut app = Self {
             kb: None,
             cfg: None,
-            mode: 1,
-            params: ModeParams { brightness: 4, speed: 2, colorful: true },
+            mode: 3,
+            params: p,
+            applied: (3, p),
             backed_up: false,
-            status: String::new(),
+            status: (String::new(), true),
         };
         app.connect();
         app
+    }
+
+    fn set_status(&mut self, msg: impl Into<String>, ok: bool) {
+        self.status = (msg.into(), ok);
     }
 
     fn connect(&mut self) {
@@ -48,13 +237,14 @@ impl App {
                 if let Some(p) = cfg.params(self.mode) {
                     self.params = p;
                 }
-                self.status = format!("Conectado. Modo actual: {}", mode_name(self.mode));
+                self.applied = (self.mode, self.params);
+                self.set_status(format!("Teclado listo · efecto actual: {}", mode_name(self.mode)), true);
                 self.kb = Some(kb);
                 self.cfg = Some(cfg);
             }
             Err(e) => {
                 self.kb = None;
-                self.status = format!("Error: {e:#}");
+                self.set_status(format!("{e:#}"), false);
             }
         }
     }
@@ -62,79 +252,232 @@ impl App {
     fn apply(&mut self) {
         let (Some(kb), Some(cfg)) = (&self.kb, &mut self.cfg) else { return };
         if !self.backed_up {
-            match save_backup(cfg) {
-                Ok(_) => self.backed_up = true,
-                Err(e) => {
-                    self.status = format!("No se pudo guardar la copia, no se escribe nada: {e}");
-                    return;
-                }
+            if let Err(e) = save_backup(cfg) {
+                self.status = (format!("No se pudo guardar la copia; no se escribe nada: {e}"), false);
+                return;
             }
+            self.backed_up = true;
         }
         cfg.set_mode(self.mode);
         cfg.set_params(self.mode, self.params);
-        self.status = match kb.write_lighting(cfg) {
-            Ok(()) => format!("Aplicado: {}", mode_name(self.mode)),
-            Err(e) => format!("Error al escribir: {e:#}"),
-        };
+        match kb.write_lighting(cfg) {
+            Ok(()) => {
+                self.applied = (self.mode, self.params);
+                self.set_status(format!("Aplicado: {}", mode_name(self.mode)), true);
+            }
+            Err(e) => self.set_status(format!("Error al escribir: {e:#}"), false),
+        }
     }
+
+    fn restore(&mut self) {
+        let path = backup_dir().join("original.bin");
+        let result = load_backup(&path).and_then(|cfg| match &self.kb {
+            Some(kb) => kb.write_lighting(&cfg),
+            None => anyhow::bail!("teclado no conectado"),
+        });
+        match result {
+            Ok(()) => {
+                self.connect();
+                self.set_status("Configuración original restaurada", true);
+            }
+            Err(e) => self.set_status(format!("No se pudo restaurar: {e:#}"), false),
+        }
+    }
+
+    fn dirty(&self) -> bool {
+        self.cfg.is_some() && self.applied != (self.mode, self.params)
+    }
+
+    fn header(&mut self, ui: &mut egui::Ui, t: f32) {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new("REM83 LED").size(24.0).strong().color(Color32::WHITE));
+                // Línea arcoíris animada bajo el título
+                let (r, _) = ui.allocate_exact_size(vec2(120.0, 3.0), Sense::hover());
+                let n = 30;
+                for i in 0..n {
+                    let w = r.width() / n as f32;
+                    let rr = Rect::from_min_size(r.min + vec2(i as f32 * w, 0.0), vec2(w + 0.5, 3.0));
+                    let c = Color32::from(Hsva::new((i as f32 / n as f32 - t * 0.1).rem_euclid(1.0), 0.8, 1.0, 1.0));
+                    ui.painter().rect_filled(rr, Rounding::ZERO, c);
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("⟳  Reconectar").clicked() {
+                    self.connect();
+                }
+                let (txt, col) = if self.cfg.is_some() { ("Conectado", OK) } else { ("Desconectado", BAD) };
+                ui.label(RichText::new(txt).color(col).strong());
+                let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                let pulse = 0.6 + 0.4 * (t * 3.0).sin().abs();
+                ui.painter().circle_filled(r.center(), 6.0, col.gamma_multiply(0.25 * pulse));
+                ui.painter().circle_filled(r.center(), 4.0, col);
+            });
+        });
+    }
+
+    fn effects_grid(&mut self, ui: &mut egui::Ui, t: f32) {
+        ui.label(RichText::new("EFECTOS").size(12.0).color(TEXT_DIM).strong());
+        egui::ScrollArea::vertical().id_salt("effects").show(ui, |ui| {
+            let avail = ui.available_width();
+            let cols = ((avail + 8.0) / 150.0).floor().max(1.0) as usize;
+            let tile_w = (avail - 8.0 * (cols as f32 - 1.0)) / cols as f32;
+            egui::Grid::new("grid").spacing(vec2(8.0, 8.0)).show(ui, |ui| {
+                for (i, (m, name)) in MODES.iter().enumerate() {
+                    if self.effect_tile(ui, *m, name, tile_w, t) {
+                        self.mode = *m;
+                        if let Some(p) = self.cfg.as_ref().and_then(|c| c.params(*m)) {
+                            self.params = p;
+                        }
+                    }
+                    if (i + 1) % cols == 0 {
+                        ui.end_row();
+                    }
+                }
+            });
+        });
+    }
+
+    fn effect_tile(&self, ui: &mut egui::Ui, m: u8, name: &str, w: f32, t: f32) -> bool {
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, 58.0), Sense::click());
+        let selected = self.mode == m;
+        let painter = ui.painter();
+        let fill = if selected { Color32::from_rgb(40, 34, 70) } else if resp.hovered() { CARD_HOVER } else { CARD };
+        painter.rect_filled(rect, Rounding::same(10.0), fill);
+        painter.rect_stroke(
+            rect,
+            Rounding::same(10.0),
+            Stroke::new(if selected { 2.0_f32 } else { 1.0 }, if selected { ACCENT } else { BORDER }),
+        );
+        painter.text(
+            rect.left_top() + vec2(12.0, 10.0),
+            egui::Align2::LEFT_TOP,
+            name,
+            egui::FontId::proportional(13.5),
+            if selected { Color32::WHITE } else { Color32::from_gray(215) },
+        );
+        // Mini vista previa: tira de 10 "teclas"
+        let p = if selected { self.params } else { ModeParams { brightness: 4, speed: 2, colorful: true } };
+        let n = 10;
+        let strip = Rect::from_min_size(rect.left_bottom() + vec2(12.0, -20.0), vec2(w - 24.0, 9.0));
+        let kw = strip.width() / n as f32;
+        for i in 0..n {
+            let r = Rect::from_min_size(strip.min + vec2(i as f32 * kw, 0.0), vec2(kw - 2.0, 9.0));
+            let c = effect_color(m, p, (i as f32 + 0.5) / n as f32, 0.5, i as u32 + m as u32 * 31, t);
+            painter.rect_filled(r, Rounding::same(2.0), c);
+        }
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        resp.clicked()
+    }
+
+    fn settings(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::none()
+            .fill(PANEL)
+            .stroke(Stroke::new(1.0_f32, BORDER))
+            .rounding(Rounding::same(14.0))
+            .inner_margin(16.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("AJUSTES").size(12.0).color(TEXT_DIM).strong());
+                ui.label(RichText::new(mode_name(self.mode)).size(18.0).strong().color(Color32::WHITE));
+                ui.add_space(6.0);
+
+                let enabled = self.mode != 0;
+                ui.add_enabled_ui(enabled, |ui| {
+                    ui.label(RichText::new("Brillo").color(TEXT_DIM));
+                    segmented(ui, &mut self.params.brightness, &["0", "1", "2", "3", "4"]);
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Velocidad").color(TEXT_DIM));
+                    segmented(ui, &mut self.params.speed, &["0", "1", "2", "3", "4"]);
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Color").color(TEXT_DIM));
+                    let mut c = self.params.colorful as u8;
+                    segmented(ui, &mut c, &["Color fijo", "Arcoíris"]);
+                    self.params.colorful = c == 1;
+                });
+
+                ui.add_space(12.0);
+                let dirty = self.dirty();
+                let label = if dirty { "Aplicar cambios" } else { "Aplicado" };
+                let btn = egui::Button::new(RichText::new(label).size(15.0).strong().color(Color32::WHITE))
+                    .fill(if dirty { ACCENT } else { CARD })
+                    .rounding(Rounding::same(10.0))
+                    .min_size(vec2(ui.available_width(), 40.0));
+                if ui.add_enabled(self.cfg.is_some(), btn).clicked() {
+                    self.apply();
+                }
+                if dirty {
+                    ui.label(RichText::new("Hay cambios sin aplicar").size(12.0).color(TEXT_DIM));
+                }
+            });
+    }
+}
+
+fn segmented(ui: &mut egui::Ui, value: &mut u8, labels: &[&str]) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let w = (ui.available_width() - 4.0 * (labels.len() as f32 - 1.0)) / labels.len() as f32;
+        for (i, l) in labels.iter().enumerate() {
+            let sel = *value as usize == i;
+            let btn = egui::Button::new(RichText::new(*l).color(if sel { Color32::WHITE } else { TEXT_DIM }))
+                .fill(if sel { ACCENT } else { CARD })
+                .min_size(vec2(w, 30.0));
+            if ui.add(btn).clicked() {
+                *value = i as u8;
+            }
+        }
+    });
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("Iluminación del teclado R83");
-            ui.add_space(8.0);
+        let t = ctx.input(|i| i.time) as f32;
+        ctx.request_repaint();
 
-            let connected = self.cfg.is_some();
-            ui.add_enabled_ui(connected, |ui| {
-                let prev_mode = self.mode;
-                egui::ComboBox::from_label("Efecto")
-                    .selected_text(mode_name(self.mode))
-                    .width(220.0)
-                    .show_ui(ui, |ui| {
-                        for (v, n) in MODES {
-                            ui.selectable_value(&mut self.mode, *v, *n);
+        egui::TopBottomPanel::bottom("status")
+            .frame(egui::Frame::none().fill(PANEL).inner_margin(vec2(16.0, 10.0)))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let (msg, ok) = &self.status;
+                    ui.label(RichText::new(msg).color(if *ok { TEXT_DIM } else { BAD }));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Abrir copias").on_hover_text(backup_dir().display().to_string()).clicked() {
+                            let _ = std::fs::create_dir_all(backup_dir());
+                            let _ = std::process::Command::new("explorer").arg(backup_dir()).spawn();
+                        }
+                        if ui
+                            .add_enabled(self.cfg.is_some(), egui::Button::new("Restaurar original"))
+                            .on_hover_text("Vuelve a escribir la configuración que tenía el teclado antes de usar esta app")
+                            .clicked()
+                        {
+                            self.restore();
                         }
                     });
-                if self.mode != prev_mode {
-                    if let Some(p) = self.cfg.as_ref().and_then(|c| c.params(self.mode)) {
-                        self.params = p;
-                    }
-                }
-
-                let has_params = self.mode != 0;
-                ui.add_enabled_ui(has_params, |ui| {
-                    ui.add(egui::Slider::new(&mut self.params.brightness, 0..=4).text("Brillo"));
-                    ui.add(egui::Slider::new(&mut self.params.speed, 0..=4).text("Velocidad"));
-                    ui.checkbox(&mut self.params.colorful, "Colores arcoíris");
                 });
-
-                ui.add_space(8.0);
-                if ui.button("Aplicar").clicked() {
-                    self.apply();
-                }
             });
 
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button("Reconectar").clicked() {
-                    self.connect();
-                }
-                if ui.button("Restaurar original").clicked() {
-                    let path = backup_dir().join("original.bin");
-                    self.status = match (load_backup(&path), &self.kb) {
-                        (Ok(cfg), Some(kb)) => match kb.write_lighting(&cfg) {
-                            Ok(()) => { self.connect(); "Configuración original restaurada".into() }
-                            Err(e) => format!("Error: {e:#}"),
-                        },
-                        (Err(e), _) => format!("Sin copia original: {e}"),
-                        (_, None) => "Teclado no conectado".into(),
-                    };
-                }
-            });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(BG).inner_margin(20.0))
+            .show(ctx, |ui| {
+                self.header(ui, t);
+                ui.add_space(12.0);
+                draw_keyboard(ui, self.mode, self.params, t, 190.0);
+                ui.label(RichText::new("Vista previa aproximada").size(11.0).color(TEXT_DIM));
+                ui.add_space(6.0);
 
-            ui.separator();
-            ui.label(&self.status);
-        });
+                let avail = ui.available_size();
+                let right_w = 270.0;
+                ui.horizontal_top(|ui| {
+                    let down = Layout::top_down(Align::Min);
+                    ui.allocate_ui_with_layout(vec2(avail.x - right_w - 12.0, avail.y), down, |ui| {
+                        ui.add_enabled_ui(self.cfg.is_some(), |ui| self.effects_grid(ui, t));
+                    });
+                    ui.allocate_ui_with_layout(vec2(right_w, avail.y), down, |ui| {
+                        egui::ScrollArea::vertical().id_salt("settings").show(ui, |ui| ui.add_enabled_ui(self.cfg.is_some(), |ui| self.settings(ui)));
+                    });
+                });
+            });
     }
 }

@@ -202,7 +202,14 @@ impl Keyboard {
 
 pub fn backup_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| ".".into());
-    base.join("r83-led")
+    let dir = base.join("rem83-led");
+    // Migración desde el nombre anterior del proyecto (r83-led): conserva la copia original.
+    let old = base.join("r83-led").join("original.bin");
+    let new = dir.join("original.bin");
+    if old.exists() && !new.exists() {
+        let _ = std::fs::create_dir_all(&dir).and_then(|_| std::fs::copy(&old, &new));
+    }
+    dir
 }
 
 /// Guarda una copia del bloque. La primera vez también crea `original.bin`, que nunca se sobrescribe.
