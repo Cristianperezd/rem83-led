@@ -169,8 +169,14 @@ iscc /DAppVersion=0.1.0 installer\rem83-led.iss       # outputs dist\rem83-led-s
 <summary><b>Publishing a release</b></summary>
 <br>
 
-1. Update `version` in `Cargo.toml` and commit.
-2. Tag the commit and push it: `git tag v0.2.0 && git push origin main v0.2.0`.
+`main` only changes through pull requests, which need the CI check to pass.
+Commit messages and pull request titles follow
+[Conventional Commits](https://www.conventionalcommits.org/).
+
+1. In the pull request, add the changes to [`CHANGELOG.md`](CHANGELOG.md), update
+   `version` in `Cargo.toml` and finish with a `chore(release): vX.Y.Z` commit.
+2. After merging, tag the merged commit on `main` and push the tag:
+   `git tag -a v0.2.0 -m "v0.2.0" && git push origin v0.2.0`.
 3. The [Release workflow](.github/workflows/release.yml) builds the installer,
    the portable executable, the license notices and checksums, and publishes
    them as a GitHub release.
