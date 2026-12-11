@@ -55,12 +55,30 @@ jobs:
           Copy-Item THIRD_PARTY_LICENSES.txt dist\
           Get-ChildItem dist | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName).Hash, $_.Name } | Set-Content dist\SHA256SUMS.txt
 
+      - name: Check the tag matches Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_name }}" -ne "v${{ steps.ver.outputs.version }}") { throw "Tag ${{ github.ref_name }} does not match version ${{ steps.ver.outputs.version }} in Cargo.toml" }
+
+      - name: Release notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $lines = @(Get-Content CHANGELOG.md)
+          $start = -1
+          for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i].StartsWith("## [$v]")) { $start = $i; break } }
+          if ($start -lt 0) { throw "CHANGELOG.md has no section for $v" }
+          $end = $start + 1
+          while ($end -lt $lines.Count -and -not $lines[$end].StartsWith("## ") -and -not $lines[$end].StartsWith("[")) { $end++ }
+          ($lines[($start + 1)..($end - 1)] -join "`n").Trim() | Set-Content -Encoding utf8 dist/NOTES.md
+
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           name: REM83 LED ${{ github.ref_name }}
-          generate_release_notes: true
+          body_path: dist/NOTES.md
           files: |
             dist/*.exe
             dist/THIRD_PARTY_LICENSES.txt
