@@ -1,4 +1,4 @@
-// Sin ventana de consola al abrir la interfaz gráfica.
+// No console window when opening the GUI.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod gui;
@@ -8,18 +8,18 @@ use anyhow::{bail, Result};
 use protocol::*;
 
 const USAGE: &str = "\
-rem83-led - control de iluminación para el teclado REM83 (Sinowealth 258A:0049)
+rem83-led - lighting control for the REM83 keyboard (Sinowealth 258A:0049)
 
-Uso:
-  rem83-led                         Abre la interfaz gráfica
-  rem83-led dump                    Lee y muestra la configuración (solo lectura)
-  rem83-led set <modo> [brillo 0-4] [velocidad 0-4] [color|arcoiris]
-  rem83-led restore <archivo.bin>   Restaura una copia de seguridad
-  rem83-led modes                   Lista los efectos
+Usage:
+  rem83-led                         Open the graphical interface
+  rem83-led dump                    Read and print the current settings (read-only)
+  rem83-led modes                   List the effects and their numbers
+  rem83-led set <mode> [brightness 0-4] [speed 0-4] [fixed|rainbow]
+  rem83-led restore <file.bin>      Restore a backup
 ";
 
-/// Con `windows_subsystem = "windows"` el proceso no tiene consola: para los
-/// comandos de terminal nos enganchamos a la consola desde la que se lanzó.
+/// With `windows_subsystem = "windows"` the process has no console, so for
+/// terminal commands we attach to the console we were launched from.
 fn attach_console() {
     #[cfg(windows)]
     unsafe {
@@ -58,23 +58,23 @@ fn cli(args: &[String]) -> Result<()> {
             match cfg.validate() {
                 Ok(()) => {
                     let m = cfg.mode();
-                    println!("\nValidación OK. Modo actual: {m} ({})", mode_name(m));
+                    println!("\nValidation OK. Current effect: {m} ({})", mode_name(m));
                     for (v, n) in MODES.iter().skip(1) {
                         if let Some(p) = cfg.params(*v) {
                             println!(
-                                "  {v:>2} {n:<24} brillo={} velocidad={} arcoiris={}",
+                                "  {v:>2} {n:<20} brightness={} speed={} rainbow={}",
                                 p.brightness, p.speed, p.colorful
                             );
                         }
                     }
                 }
-                Err(e) => println!("\nValidación FALLIDA: {e}"),
+                Err(e) => println!("\nValidation FAILED: {e}"),
             }
         }
         "set" => {
             let mode: u8 = args.get(1).map(|s| s.parse()).transpose()?.unwrap_or(1);
             if mode as usize >= MODES.len() {
-                bail!("modo fuera de rango (usa `rem83-led modes`)");
+                bail!("effect out of range (see `rem83-led modes`)");
             }
             let kb = Keyboard::open()?;
             let mut cfg = kb.read_lighting()?;
@@ -89,18 +89,18 @@ fn cli(args: &[String]) -> Result<()> {
                     p.speed = s.parse::<u8>()?.min(4);
                 }
                 if let Some(c) = args.get(4) {
-                    p.colorful = c.starts_with('a');
+                    p.colorful = c.starts_with('r');
                 }
                 cfg.set_params(mode, p);
             }
             kb.write_lighting(&cfg)?;
-            println!("Efecto {} aplicado. Copia previa: {}", mode_name(mode), backup.display());
+            println!("Applied {}. Previous settings saved to: {}", mode_name(mode), backup.display());
         }
         "restore" => {
-            let Some(path) = args.get(1) else { bail!("falta el archivo") };
+            let Some(path) = args.get(1) else { bail!("missing file argument") };
             let cfg = load_backup(path.as_ref())?;
             Keyboard::open()?.write_lighting(&cfg)?;
-            println!("Restaurado desde {path}");
+            println!("Restored from {path}");
         }
         _ => print!("{USAGE}"),
     }

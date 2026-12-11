@@ -5,7 +5,7 @@ use eframe::egui::{
 };
 use std::sync::Arc;
 
-// ---------- Paleta ----------
+// ---------- Palette ----------
 const BG: Color32 = Color32::from_rgb(13, 14, 19);
 const PANEL: Color32 = Color32::from_rgb(21, 23, 31);
 const CARD: Color32 = Color32::from_rgb(28, 31, 42);
@@ -68,7 +68,7 @@ fn apply_theme(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
-// ---------- Simulación de efectos para la vista previa ----------
+// ---------- Effect simulation for the preview ----------
 
 fn hash(a: u32, b: u32) -> f32 {
     let mut h = a.wrapping_mul(0x9E37_79B9) ^ b.wrapping_mul(0x85EB_CA6B);
@@ -78,7 +78,7 @@ fn hash(a: u32, b: u32) -> f32 {
     (h & 0xFFFF) as f32 / 65535.0
 }
 
-/// Color aproximado de una tecla. `x`, `y` normalizados 0..1, `t` en segundos.
+/// Approximate color of a key. `x`, `y` normalized 0..1, `t` in seconds.
 fn effect_color(mode: u8, p: ModeParams, x: f32, y: f32, key: u32, t: f32) -> Color32 {
     if mode == 0 || p.brightness == 0 {
         return KEY_OFF;
@@ -131,7 +131,7 @@ fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
-/// Distribución 75 % (anchos en unidades de tecla; total 16 por fila).
+/// 75% layout (widths in key units; 16 per row).
 const LAYOUT: &[&[f32]] = &[
     &[1.0; 16],
     &[1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 1., 2., 1.],
@@ -156,7 +156,7 @@ fn draw_keyboard(ui: &mut egui::Ui, mode: u8, p: ModeParams, t: f32, height: f32
     let origin = inner.center() - vec2(kb_w, kb_h) / 2.0;
     let gap = (unit * 0.1).max(2.0);
 
-    // Brillo suave alrededor del teclado + carcasa oscura
+    // Soft glow around the keyboard + dark case
     let case = Rect::from_min_size(origin, vec2(kb_w, kb_h)).expand(8.0);
     if mode != 0 && p.brightness > 0 {
         let glow = effect_color(mode, p, 0.5, 0.5, 999, t);
@@ -238,7 +238,7 @@ impl App {
                     self.params = p;
                 }
                 self.applied = (self.mode, self.params);
-                self.set_status(format!("Teclado listo · efecto actual: {}", mode_name(self.mode)), true);
+                self.set_status(format!("Keyboard ready · current effect: {}", mode_name(self.mode)), true);
                 self.kb = Some(kb);
                 self.cfg = Some(cfg);
             }
@@ -253,7 +253,7 @@ impl App {
         let (Some(kb), Some(cfg)) = (&self.kb, &mut self.cfg) else { return };
         if !self.backed_up {
             if let Err(e) = save_backup(cfg) {
-                self.status = (format!("No se pudo guardar la copia; no se escribe nada: {e}"), false);
+                self.status = (format!("Could not save the backup; nothing was written: {e}"), false);
                 return;
             }
             self.backed_up = true;
@@ -263,9 +263,9 @@ impl App {
         match kb.write_lighting(cfg) {
             Ok(()) => {
                 self.applied = (self.mode, self.params);
-                self.set_status(format!("Aplicado: {}", mode_name(self.mode)), true);
+                self.set_status(format!("Applied: {}", mode_name(self.mode)), true);
             }
-            Err(e) => self.set_status(format!("Error al escribir: {e:#}"), false),
+            Err(e) => self.set_status(format!("Write error: {e:#}"), false),
         }
     }
 
@@ -273,14 +273,14 @@ impl App {
         let path = backup_dir().join("original.bin");
         let result = load_backup(&path).and_then(|cfg| match &self.kb {
             Some(kb) => kb.write_lighting(&cfg),
-            None => anyhow::bail!("teclado no conectado"),
+            None => anyhow::bail!("keyboard not connected"),
         });
         match result {
             Ok(()) => {
                 self.connect();
-                self.set_status("Configuración original restaurada", true);
+                self.set_status("Original settings restored", true);
             }
-            Err(e) => self.set_status(format!("No se pudo restaurar: {e:#}"), false),
+            Err(e) => self.set_status(format!("Could not restore: {e:#}"), false),
         }
     }
 
@@ -292,7 +292,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(RichText::new("REM83 LED").size(24.0).strong().color(Color32::WHITE));
-                // Línea arcoíris animada bajo el título
+                // Animated rainbow line under the title
                 let (r, _) = ui.allocate_exact_size(vec2(120.0, 3.0), Sense::hover());
                 let n = 30;
                 for i in 0..n {
@@ -303,10 +303,10 @@ impl App {
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("⟳  Reconectar").clicked() {
+                if ui.button("⟳  Reconnect").clicked() {
                     self.connect();
                 }
-                let (txt, col) = if self.cfg.is_some() { ("Conectado", OK) } else { ("Desconectado", BAD) };
+                let (txt, col) = if self.cfg.is_some() { ("Connected", OK) } else { ("Disconnected", BAD) };
                 ui.label(RichText::new(txt).color(col).strong());
                 let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
                 let pulse = 0.6 + 0.4 * (t * 3.0).sin().abs();
@@ -317,7 +317,7 @@ impl App {
     }
 
     fn effects_grid(&mut self, ui: &mut egui::Ui, t: f32) {
-        ui.label(RichText::new("EFECTOS").size(12.0).color(TEXT_DIM).strong());
+        ui.label(RichText::new("EFFECTS").size(12.0).color(TEXT_DIM).strong());
         egui::ScrollArea::vertical().id_salt("effects").show(ui, |ui| {
             let avail = ui.available_width();
             let cols = ((avail + 8.0) / 150.0).floor().max(1.0) as usize;
@@ -356,7 +356,7 @@ impl App {
             egui::FontId::proportional(13.5),
             if selected { Color32::WHITE } else { Color32::from_gray(215) },
         );
-        // Mini vista previa: tira de 10 "teclas"
+        // Mini preview: strip of 10 "keys"
         let p = if selected { self.params } else { ModeParams { brightness: 4, speed: 2, colorful: true } };
         let n = 10;
         let strip = Rect::from_min_size(rect.left_bottom() + vec2(12.0, -20.0), vec2(w - 24.0, 9.0));
@@ -380,27 +380,27 @@ impl App {
             .inner_margin(16.0)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("AJUSTES").size(12.0).color(TEXT_DIM).strong());
+                ui.label(RichText::new("SETTINGS").size(12.0).color(TEXT_DIM).strong());
                 ui.label(RichText::new(mode_name(self.mode)).size(18.0).strong().color(Color32::WHITE));
                 ui.add_space(6.0);
 
                 let enabled = self.mode != 0;
                 ui.add_enabled_ui(enabled, |ui| {
-                    ui.label(RichText::new("Brillo").color(TEXT_DIM));
+                    ui.label(RichText::new("Brightness").color(TEXT_DIM));
                     segmented(ui, &mut self.params.brightness, &["0", "1", "2", "3", "4"]);
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Velocidad").color(TEXT_DIM));
+                    ui.label(RichText::new("Speed").color(TEXT_DIM));
                     segmented(ui, &mut self.params.speed, &["0", "1", "2", "3", "4"]);
                     ui.add_space(4.0);
                     ui.label(RichText::new("Color").color(TEXT_DIM));
                     let mut c = self.params.colorful as u8;
-                    segmented(ui, &mut c, &["Color fijo", "Arcoíris"]);
+                    segmented(ui, &mut c, &["Fixed color", "Rainbow"]);
                     self.params.colorful = c == 1;
                 });
 
                 ui.add_space(12.0);
                 let dirty = self.dirty();
-                let label = if dirty { "Aplicar cambios" } else { "Aplicado" };
+                let label = if dirty { "Apply changes" } else { "Applied" };
                 let btn = egui::Button::new(RichText::new(label).size(15.0).strong().color(Color32::WHITE))
                     .fill(if dirty { ACCENT } else { CARD })
                     .rounding(Rounding::same(10.0))
@@ -409,7 +409,7 @@ impl App {
                     self.apply();
                 }
                 if dirty {
-                    ui.label(RichText::new("Hay cambios sin aplicar").size(12.0).color(TEXT_DIM));
+                    ui.label(RichText::new("You have unapplied changes").size(12.0).color(TEXT_DIM));
                 }
             });
     }
@@ -443,13 +443,13 @@ impl eframe::App for App {
                     let (msg, ok) = &self.status;
                     ui.label(RichText::new(msg).color(if *ok { TEXT_DIM } else { BAD }));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Abrir copias").on_hover_text(backup_dir().display().to_string()).clicked() {
+                        if ui.button("Open backups").on_hover_text(backup_dir().display().to_string()).clicked() {
                             let _ = std::fs::create_dir_all(backup_dir());
                             let _ = std::process::Command::new("explorer").arg(backup_dir()).spawn();
                         }
                         if ui
-                            .add_enabled(self.cfg.is_some(), egui::Button::new("Restaurar original"))
-                            .on_hover_text("Vuelve a escribir la configuración que tenía el teclado antes de usar esta app")
+                            .add_enabled(self.cfg.is_some(), egui::Button::new("Restore original"))
+                            .on_hover_text("Writes back the settings the keyboard had before using this app")
                             .clicked()
                         {
                             self.restore();
@@ -464,7 +464,7 @@ impl eframe::App for App {
                 self.header(ui, t);
                 ui.add_space(12.0);
                 draw_keyboard(ui, self.mode, self.params, t, 190.0);
-                ui.label(RichText::new("Vista previa aproximada").size(11.0).color(TEXT_DIM));
+                ui.label(RichText::new("Approximate preview").size(11.0).color(TEXT_DIM));
                 ui.add_space(6.0);
 
                 let avail = ui.available_size();

@@ -1,5 +1,5 @@
-//! Lista las interfaces HID del teclado y vuelca sus descriptores de reporte.
-//! Solo lee: no envía nada al teclado.
+//! Lists the keyboard HID interfaces and dumps their report descriptors.
+//! Read-only: never sends anything to the keyboard.
 
 use hidapi::HidApi;
 

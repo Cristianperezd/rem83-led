@@ -1,5 +1,5 @@
-; Instalador de REM83 LED (Inno Setup 6)
-; Compilar:  iscc /DAppVersion=0.1.0 installer\rem83-led.iss
+; REM83 LED installer (Inno Setup 6)
+; Build:  iscc /DAppVersion=0.1.0 installer\rem83-led.iss
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -37,12 +37,12 @@ ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 
 [Languages]
-Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: "startup"; Description: "Abrir al iniciar Windows"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "startup"; Description: "Launch at Windows startup"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
 Source: "..\target\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion

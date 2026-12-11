@@ -1,13 +1,13 @@
-//! Protocolo de iluminación para teclados Sinowealth 258A:0049 (R83-Niemi101 / FL Esports F11).
+//! Lighting protocol for Sinowealth 258A:0049 keyboards (REM83 "R83-Niemi101" / FL Esports F11).
 //!
-//! Basado en el controlador (desactivado) de OpenRGB `SinowealthKeyboardController`.
-//! Estrategia de seguridad:
-//!   * Solo se abre el dispositivo si los descriptores HID coinciden exactamente
-//!     (reporte 5 = 5 bytes de feature, reporte 6 = 1031 bytes de feature).
-//!   * Nunca se envía una plantilla fija: se LEE el bloque de configuración del
-//!     teclado, se cambian solo los bytes conocidos y se vuelve a escribir.
-//!   * El bloque se valida (marcas 5A A5) antes de permitir cualquier escritura.
-//!   * Antes de la primera escritura se guarda una copia de seguridad en disco.
+//! Based on OpenRGB's (disabled) `SinowealthKeyboardController`.
+//! Safety strategy:
+//!   * The device is only opened if its HID descriptors match exactly
+//!     (report 5 = 5-byte feature, report 6 = 1031-byte feature).
+//!   * A fixed template is never sent: the keyboard's config block is READ,
+//!     only known bytes are changed, and it is written back.
+//!   * The block is validated (5A A5 marker) before any write is allowed.
+//!   * A backup is saved to disk before the first write.
 
 use anyhow::{bail, Context, Result};
 use hidapi::{HidApi, HidDevice};
@@ -16,7 +16,7 @@ use std::{path::PathBuf, thread, time::Duration};
 pub const VID: u16 = 0x258A;
 pub const PID: u16 = 0x0049;
 
-pub const CFG_LEN: usize = 1032; // ID de reporte + 1031 bytes
+pub const CFG_LEN: usize = 1032; // report ID + 1031 bytes
 const CMD_READ: u8 = 0x83;
 const CMD_WRITE: u8 = 0x03;
 const BLOCK_LIGHTING: u8 = 0xB6;
@@ -25,58 +25,58 @@ const OFF_MODE: usize = 0x15;
 const OFF_MAGIC: usize = 0x0E; // 5A A5
 
 pub const MODES: &[(u8, &str)] = &[
-    (0x00, "Apagado"),
-    (0x01, "Estático"),
-    (0x02, "Respiración"),
-    (0x03, "Arcoíris"),
+    (0x00, "Off"),
+    (0x01, "Static"),
+    (0x02, "Breathing"),
+    (0x03, "Rainbow"),
     (0x04, "Flash away"),
-    (0x05, "Gotas de lluvia"),
-    (0x06, "Rueda arcoíris"),
-    (0x07, "Ondas brillantes"),
-    (0x08, "Estrellas"),
-    (0x09, "Sombra que desaparece"),
-    (0x0A, "Serpiente retro"),
-    (0x0B, "Corriente de neón"),
-    (0x0C, "Reacción al pulsar"),
-    (0x0D, "Onda senoidal"),
-    (0x0E, "Escaneo"),
-    (0x0F, "Molino giratorio"),
-    (0x10, "Cascada de colores"),
-    (0x11, "Florecer"),
-    (0x12, "Tormenta giratoria"),
-    (0x13, "Colisión"),
+    (0x05, "Raindrops"),
+    (0x06, "Rainbow wheel"),
+    (0x07, "Shining ripples"),
+    (0x08, "Twinkling stars"),
+    (0x09, "Fading shadow"),
+    (0x0A, "Retro snake"),
+    (0x0B, "Neon stream"),
+    (0x0C, "Reactive"),
+    (0x0D, "Sine wave"),
+    (0x0E, "Scanning"),
+    (0x0F, "Rotating windmill"),
+    (0x10, "Colorful waterfall"),
+    (0x11, "Blossoming"),
+    (0x12, "Rotating storm"),
+    (0x13, "Collision"),
     (0x14, "Perfect"),
 ];
 
 pub fn mode_name(m: u8) -> &'static str {
-    MODES.iter().find(|(v, _)| *v == m).map(|(_, n)| *n).unwrap_or("Desconocido")
+    MODES.iter().find(|(v, _)| *v == m).map(|(_, n)| *n).unwrap_or("Unknown")
 }
 
-/// Bloque de configuración de iluminación tal como lo devuelve el teclado.
+/// Lighting config block as returned by the keyboard.
 #[derive(Clone)]
 pub struct LightingConfig(pub Vec<u8>);
 
-/// Parámetros editables de un modo.
+/// Editable parameters of a mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModeParams {
     pub brightness: u8, // 0..=4
     pub speed: u8,      // 0..=4
-    pub colorful: bool, // true = colores aleatorios/arcoíris
+    pub colorful: bool, // true = random/rainbow colors
 }
 
 impl LightingConfig {
     pub fn validate(&self) -> Result<()> {
         let b = &self.0;
         if b.len() != CFG_LEN {
-            bail!("longitud inesperada: {}", b.len());
+            bail!("unexpected length: {}", b.len());
         }
         if b[0] != 0x06 {
-            bail!("ID de reporte inesperado: 0x{:02X}", b[0]);
+            bail!("unexpected report ID: 0x{:02X}", b[0]);
         }
         if b[OFF_MAGIC] != 0x5A || b[OFF_MAGIC + 1] != 0xA5 {
             bail!(
-                "el bloque no tiene la marca 5A A5 en 0x0E (tiene {:02X} {:02X}); \
-                 el firmware no es el esperado, no se escribirá nada",
+                "the block lacks the 5A A5 marker at 0x0E (found {:02X} {:02X}); \
+                 unexpected firmware, nothing will be written",
                 b[OFF_MAGIC],
                 b[OFF_MAGIC + 1]
             );
@@ -116,11 +116,11 @@ impl LightingConfig {
 }
 
 pub struct Keyboard {
-    cmd: HidDevice, // colección con reporte 5 (comandos)
-    data: HidDevice, // colección con reporte 6 (bloque de 1032 bytes)
+    cmd: HidDevice, // collection with report 5 (commands)
+    data: HidDevice, // collection with report 6 (1032-byte block)
 }
 
-/// Devuelve (id_reporte, tamaño_feature_en_bytes) si el descriptor define un único reporte feature.
+/// Returns (report_id, feature_size_bytes) if the descriptor defines a single feature report.
 fn feature_report(desc: &[u8]) -> Option<(u8, usize)> {
     let mut id = None;
     let mut size = 0usize;
@@ -170,8 +170,8 @@ impl Keyboard {
         match (cmd, data) {
             (Some(cmd), Some(data)) => Ok(Self { cmd, data }),
             _ => bail!(
-                "no se encontró un teclado 258A:0049 con los reportes esperados \
-                 (5 = 5 bytes, 6 = 1031 bytes). No se envió nada."
+                "no 258A:0049 keyboard with the expected reports was found \
+                 (5 = 5 bytes, 6 = 1031 bytes). Nothing was sent."
             ),
         }
     }
@@ -179,11 +179,11 @@ impl Keyboard {
     pub fn read_lighting(&self) -> Result<LightingConfig> {
         self.cmd
             .send_feature_report(&[0x05, CMD_READ, BLOCK_LIGHTING, 0, 0, 0])
-            .context("enviando comando de lectura")?;
+            .context("sending read command")?;
         thread::sleep(Duration::from_millis(30));
         let mut buf = vec![0u8; CFG_LEN];
         buf[0] = 0x06;
-        let n = self.data.get_feature_report(&mut buf).context("leyendo bloque")?;
+        let n = self.data.get_feature_report(&mut buf).context("reading block")?;
         buf.truncate(n.max(1));
         buf.resize(CFG_LEN, 0);
         Ok(LightingConfig(buf))
@@ -195,7 +195,7 @@ impl Keyboard {
         buf[0] = 0x06;
         buf[1] = CMD_WRITE;
         buf[2] = BLOCK_LIGHTING;
-        self.data.send_feature_report(&buf).context("escribiendo bloque")?;
+        self.data.send_feature_report(&buf).context("writing block")?;
         Ok(())
     }
 }
@@ -203,7 +203,7 @@ impl Keyboard {
 pub fn backup_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| ".".into());
     let dir = base.join("rem83-led");
-    // Migración desde el nombre anterior del proyecto (r83-led): conserva la copia original.
+    // Migration from the project's former name (r83-led): keeps the original backup.
     let old = base.join("r83-led").join("original.bin");
     let new = dir.join("original.bin");
     if old.exists() && !new.exists() {
@@ -212,7 +212,7 @@ pub fn backup_dir() -> PathBuf {
     dir
 }
 
-/// Guarda una copia del bloque. La primera vez también crea `original.bin`, que nunca se sobrescribe.
+/// Saves a copy of the block. The first time it also creates `original.bin`, which is never overwritten.
 pub fn save_backup(cfg: &LightingConfig) -> Result<PathBuf> {
     let dir = backup_dir();
     std::fs::create_dir_all(&dir)?;
@@ -281,7 +281,7 @@ mod tests {
         c.validate().unwrap();
         let p = ModeParams { brightness: 3, speed: 2, colorful: true };
         c.set_params(2, p);
-        assert_eq!(c.0[0x29], 0x23); // mismo índice que OpenRGB para el modo 2
+        assert_eq!(c.0[0x29], 0x23); // same index as OpenRGB for mode 2
         assert_eq!(c.0[0x28], 0x07);
         assert_eq!(c.params(2), Some(p));
     }

@@ -1,8 +1,8 @@
 [package]
 name = "rem83-led"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
-description = "Control de iluminación RGB para el teclado REM83 (Sinowealth 258A:0049)"
+description = "RGB lighting control for the REM83 keyboard (Sinowealth 258A:0049)"
 license = "MIT"
 repository = "https://github.com/Cristianperezd/rem83-led"
 authors = ["Cristianperezd"]
