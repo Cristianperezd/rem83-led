@@ -76,20 +76,31 @@ fn cli(args: &[String]) -> Result<()> {
             if mode as usize >= MODES.len() {
                 bail!("effect out of range (see `rem83-led modes`)");
             }
+            let level = |i: usize| -> Result<Option<u8>> {
+                match args.get(i).map(|s| s.parse::<u8>()).transpose()? {
+                    Some(v) if v > 4 => bail!("brightness and speed range from 0 to 4"),
+                    v => Ok(v),
+                }
+            };
+            let (brightness, speed) = (level(2)?, level(3)?);
             let kb = Keyboard::open()?;
             let mut cfg = kb.read_lighting()?;
             cfg.validate()?;
             let backup = save_backup(&cfg)?;
             cfg.set_mode(mode);
             if let Some(mut p) = cfg.params(mode) {
-                if let Some(b) = args.get(2) {
-                    p.brightness = b.parse::<u8>()?.min(4);
+                if let Some(b) = brightness {
+                    p.brightness = b;
                 }
-                if let Some(s) = args.get(3) {
-                    p.speed = s.parse::<u8>()?.min(4);
+                if let Some(s) = speed {
+                    p.speed = s;
                 }
                 if let Some(c) = args.get(4) {
-                    p.colorful = c.starts_with('r');
+                    p.colorful = match c.to_ascii_lowercase().as_str() {
+                        "rainbow" => true,
+                        "fixed" => false,
+                        _ => bail!("color style must be `fixed` or `rainbow`"),
+                    };
                 }
                 cfg.set_params(mode, p);
             }
@@ -99,8 +110,12 @@ fn cli(args: &[String]) -> Result<()> {
         "restore" => {
             let Some(path) = args.get(1) else { bail!("missing file argument") };
             let cfg = load_backup(path.as_ref())?;
-            Keyboard::open()?.write_lighting(&cfg)?;
-            println!("Restored from {path}");
+            let kb = Keyboard::open()?;
+            let current = kb.read_lighting()?;
+            current.validate()?;
+            let backup = save_backup(&current)?;
+            kb.write_lighting(&cfg)?;
+            println!("Restored from {path}. Previous settings saved to: {}", backup.display());
         }
         _ => print!("{USAGE}"),
     }
