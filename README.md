@@ -46,7 +46,7 @@ Download the latest version from the [Releases](https://github.com/Cristianperez
 
 | Asset | Description |
 | :--- | :--- |
-| `rem83-led-setup-<version>.exe` | Installer. Adds a Start menu entry and, optionally, a desktop shortcut and launch at startup. No administrator rights required. |
+| `rem83-led-setup-<version>.exe` | Installer. Adds a Start menu entry and, optionally, a desktop shortcut. No administrator rights required. |
 | `rem83-led-portable-<version>.exe` | Portable executable. Runs without installation. |
 | `SHA256SUMS.txt` | Checksums for verifying the downloads. |
 | `THIRD_PARTY_LICENSES.txt` | License notices for the open-source components included in the executable. |
@@ -119,7 +119,8 @@ Every write goes through the following safeguards:
 <br>
 
 The lighting configuration lives in block `B6`, a 1032-byte feature report
-(including the report ID).
+(including the report ID). The REM83 only returns the first 262 bytes; the rest
+is written back as zeros, as OpenRGB does. A shorter answer is refused.
 
 - **Read:** send feature report `05 83 B6 00 00 00`, then get feature report `06`.
 - **Write:** send feature report `06 03 B6 …` with the full block.

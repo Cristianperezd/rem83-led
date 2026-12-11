@@ -4,6 +4,31 @@ All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/) and the format is based on
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.1.3] - 2026-12-11
+
+### Fixed
+- A short or unexpected answer from the keyboard is refused instead of being padded with zeros
+  and written back. The REM83 returns 262 bytes of block `B6`; anything shorter, or an answer
+  for another block, now stops the write.
+- **Apply changes** reads the block from the keyboard again before writing, so an effect changed
+  with the keyboard's own Fn shortcuts after opening the app is no longer reverted.
+- Backups no longer overwrite each other when several writes happen within the same second.
+- `rem83-led set` rejects brightness or speed above 4 and color styles other than `fixed` or
+  `rainbow` (any case), instead of clamping or treating them as a single color.
+
+### Changed
+- **Restore** (in the app and with `rem83-led restore`) saves the current settings as a backup
+  first, so a restore can be undone.
+- The window redraws at about 30 frames per second, and not at all while minimized, instead of
+  as fast as possible.
+- The installer no longer offers to launch the app at Windows startup, and removes that shortcut
+  if an earlier version added it: the keyboard keeps its settings without the app running.
+- Release notes are taken from this changelog, and the release fails if the tag does not match
+  the version in `Cargo.toml`.
+
+### Documentation
+- README: the keyboard returns 262 bytes for block `B6`.
+
 ## [0.1.2] - 2026-12-11
 
 ### Added
@@ -33,6 +58,7 @@ First public release.
 - `probe` binary that lists the keyboard's HID interfaces without sending anything.
 - Inno Setup installer and portable executable, built and published by GitHub Actions.
 
+[0.1.3]: https://github.com/Cristianperezd/rem83-led/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/Cristianperezd/rem83-led/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/Cristianperezd/rem83-led/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Cristianperezd/rem83-led/releases/tag/v0.1.0
