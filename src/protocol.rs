@@ -17,6 +17,8 @@ pub const VID: u16 = 0x258A;
 pub const PID: u16 = 0x0049;
 
 pub const CFG_LEN: usize = 1032; // report ID + 1031 bytes
+/// Bytes the keyboard actually returns for block B6 (measured on a REM83, report ID included).
+const MIN_READ_LEN: usize = 262;
 const CMD_READ: u8 = 0x83;
 const CMD_WRITE: u8 = 0x03;
 const BLOCK_LIGHTING: u8 = 0xB6;
@@ -184,7 +186,20 @@ impl Keyboard {
         let mut buf = vec![0u8; CFG_LEN];
         buf[0] = 0x06;
         let n = self.data.get_feature_report(&mut buf).context("reading block")?;
-        buf.truncate(n.max(1));
+        // The REM83 answers with 262 bytes (report ID included); the rest of the 1031-byte
+        // report is never sent and goes back as zeros on write, as in OpenRGB. A shorter
+        // answer, or one for another block, is refused so a partial block is never written.
+        if n < MIN_READ_LEN {
+            bail!("short read from the keyboard ({n} bytes, expected at least {MIN_READ_LEN}); nothing will be written");
+        }
+        if buf[1] != CMD_READ || buf[2] != BLOCK_LIGHTING {
+            bail!(
+                "the keyboard answered {:02X} {:02X} instead of {CMD_READ:02X} {BLOCK_LIGHTING:02X}; nothing will be written",
+                buf[1],
+                buf[2]
+            );
+        }
+        buf.truncate(n);
         buf.resize(CFG_LEN, 0);
         Ok(LightingConfig(buf))
     }
@@ -222,8 +237,14 @@ pub fn save_backup(cfg: &LightingConfig) -> Result<PathBuf> {
     }
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
-        .as_secs();
-    let path = dir.join(format!("backup-{ts}.bin"));
+        .as_millis();
+    // Several writes can happen in quick succession; never overwrite.
+    let mut path = dir.join(format!("backup-{ts}.bin"));
+    let mut n = 1;
+    while path.exists() {
+        path = dir.join(format!("backup-{ts}-{n}.bin"));
+        n += 1;
+    }
     std::fs::write(&path, &cfg.0)?;
     Ok(path)
 }
