@@ -12,9 +12,10 @@ default-run = "rem83-led"
 anyhow = "1.0.105"
 eframe = "0.29"
 hidapi = "2"
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.59", features = ["Win32_Networking_WinHttp", "Win32_System_Console"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
