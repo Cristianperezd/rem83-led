@@ -1,5 +1,7 @@
 ; REM83 LED installer (Inno Setup 6)
-; Build:  iscc /DAppVersion=0.1.0 installer\rem83-led.iss
+; Build:  cargo build --release
+;         .\scripts\third-party-licenses.ps1
+;         iscc /DAppVersion=0.1.0 installer\rem83-led.iss
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -47,7 +49,8 @@ Name: "startup"; Description: "Launch at Windows startup"; GroupDescription: "{c
 [Files]
 Source: "..\target\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\THIRD_PARTY_LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
