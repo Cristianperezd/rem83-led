@@ -63,7 +63,37 @@ pub struct LightingConfig(pub Vec<u8>);
 pub struct ModeParams {
     pub brightness: u8, // 0..=4
     pub speed: u8,      // 0..=4
-    pub colorful: bool, // true = random/rainbow colors
+    /// Color style: an index into the keyboard's palette ([`COLORS`]), or [`RAINBOW`].
+    pub color: u8,
+}
+
+/// The keyboard's built-in palette, in the order stored in block B8 (index = color byte).
+pub const COLORS: &[(&str, [u8; 3])] = &[
+    ("Red", [255, 0, 0]),
+    ("Yellow", [255, 255, 0]),
+    ("Green", [0, 255, 0]),
+    ("Cyan", [0, 255, 255]),
+    ("Blue", [0, 0, 255]),
+    ("Magenta", [255, 0, 255]),
+    ("White", [255, 255, 255]),
+];
+/// Color byte for random/rainbow colors.
+pub const RAINBOW: u8 = 0x07;
+
+pub fn color_name(c: u8) -> &'static str {
+    match c {
+        RAINBOW => "Rainbow",
+        _ => COLORS.get(c as usize).map_or("Unknown", |(n, _)| n),
+    }
+}
+
+/// Parses a color name (any case) into its color byte.
+pub fn parse_color(s: &str) -> Option<u8> {
+    let s = s.to_ascii_lowercase();
+    if s == "rainbow" {
+        return Some(RAINBOW);
+    }
+    COLORS.iter().position(|(n, _)| n.to_ascii_lowercase() == s).map(|i| i as u8)
 }
 
 impl LightingConfig {
@@ -101,7 +131,7 @@ impl LightingConfig {
         Some(ModeParams {
             brightness: v & 0x0F,
             speed: v >> 4,
-            colorful: self.0[i - 1] == 0x07,
+            color: self.0[i - 1],
         })
     }
 
@@ -112,7 +142,10 @@ impl LightingConfig {
     pub fn set_params(&mut self, mode: u8, p: ModeParams) {
         if let Some(i) = Self::param_index(mode) {
             self.0[i] = (p.speed.min(4) << 4) | p.brightness.min(4);
-            self.0[i - 1] = if p.colorful { 0x07 } else { 0x00 };
+            // Unknown values read from the keyboard are kept as they are.
+            if p.color <= RAINBOW {
+                self.0[i - 1] = p.color;
+            }
         }
     }
 }
@@ -300,10 +333,23 @@ mod tests {
         b[0x0F] = 0xA5;
         let mut c = LightingConfig(b);
         c.validate().unwrap();
-        let p = ModeParams { brightness: 3, speed: 2, colorful: true };
+        let p = ModeParams { brightness: 3, speed: 2, color: RAINBOW };
         c.set_params(2, p);
         assert_eq!(c.0[0x29], 0x23); // same index as OpenRGB for mode 2
         assert_eq!(c.0[0x28], 0x07);
         assert_eq!(c.params(2), Some(p));
+        c.set_params(2, ModeParams { color: 4, ..p });
+        assert_eq!(c.0[0x28], 0x04); // blue
+        c.set_params(2, ModeParams { color: 0x30, ..p });
+        assert_eq!(c.0[0x28], 0x04); // unknown values never written
+    }
+
+    #[test]
+    fn color_names() {
+        assert_eq!(parse_color("Blue"), Some(4));
+        assert_eq!(parse_color("RAINBOW"), Some(RAINBOW));
+        assert_eq!(parse_color("pink"), None);
+        assert_eq!(color_name(6), "White");
+        assert_eq!(color_name(9), "Unknown");
     }
 }

@@ -16,7 +16,9 @@ Usage:
   rem83-led                         Open the graphical interface
   rem83-led dump                    Read and print the current settings (read-only)
   rem83-led modes                   List the effects and their numbers
-  rem83-led set <mode> [brightness 0-4] [speed 0-4] [fixed|rainbow]
+  rem83-led set <mode> [brightness 0-4] [speed 0-4] [color]
+                                    color: red, yellow, green, cyan, blue, magenta,
+                                    white or rainbow
   rem83-led restore <file.bin>      Restore a backup
   rem83-led update                  Install the latest release, if newer
   rem83-led update --check          Only check whether a newer release exists
@@ -68,8 +70,8 @@ fn cli(args: &[String]) -> Result<()> {
                     for (v, n) in MODES.iter().skip(1) {
                         if let Some(p) = cfg.params(*v) {
                             println!(
-                                "  {v:>2} {n:<20} brightness={} speed={} rainbow={}",
-                                p.brightness, p.speed, p.colorful
+                                "  {v:>2} {n:<20} brightness={} speed={} color={}",
+                                p.brightness, p.speed, color_name(p.color)
                             );
                         }
                     }
@@ -102,10 +104,11 @@ fn cli(args: &[String]) -> Result<()> {
                     p.speed = s;
                 }
                 if let Some(c) = args.get(4) {
-                    p.colorful = match c.to_ascii_lowercase().as_str() {
-                        "rainbow" => true,
-                        "fixed" => false,
-                        _ => bail!("color style must be `fixed` or `rainbow`"),
+                    p.color = match parse_color(c) {
+                        Some(color) => color,
+                        // Older spelling: any single color (keeps the current one).
+                        None if c.eq_ignore_ascii_case("fixed") => if p.color < RAINBOW { p.color } else { 0 },
+                        None => bail!("unknown color `{c}` (red, yellow, green, cyan, blue, magenta, white or rainbow)"),
                     };
                 }
                 cfg.set_params(mode, p);
