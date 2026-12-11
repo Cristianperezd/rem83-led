@@ -250,17 +250,28 @@ impl App {
     }
 
     fn apply(&mut self) {
-        let (Some(kb), Some(cfg)) = (&self.kb, &mut self.cfg) else { return };
+        let Some(kb) = &self.kb else { return };
+        // Read the block again right before writing: the effect may have been changed on the
+        // keyboard itself (Fn shortcuts) since we connected, and that must not be reverted.
+        let mut cfg = match kb.read_lighting().and_then(|c| c.validate().map(|()| c)) {
+            Ok(c) => c,
+            Err(e) => {
+                self.set_status(format!("Could not read the keyboard; nothing was written: {e:#}"), false);
+                return;
+            }
+        };
         if !self.backed_up {
-            if let Err(e) = save_backup(cfg) {
-                self.status = (format!("Could not save the backup; nothing was written: {e}"), false);
+            if let Err(e) = save_backup(&cfg) {
+                self.set_status(format!("Could not save the backup; nothing was written: {e}"), false);
                 return;
             }
             self.backed_up = true;
         }
         cfg.set_mode(self.mode);
         cfg.set_params(self.mode, self.params);
-        match kb.write_lighting(cfg) {
+        let result = kb.write_lighting(&cfg);
+        self.cfg = Some(cfg);
+        match result {
             Ok(()) => {
                 self.applied = (self.mode, self.params);
                 self.set_status(format!("Applied: {}", mode_name(self.mode)), true);
@@ -272,7 +283,13 @@ impl App {
     fn restore(&mut self) {
         let path = backup_dir().join("original.bin");
         let result = load_backup(&path).and_then(|cfg| match &self.kb {
-            Some(kb) => kb.write_lighting(&cfg),
+            Some(kb) => {
+                // Keep what is being replaced, so a restore can be undone too.
+                let current = kb.read_lighting()?;
+                current.validate()?;
+                save_backup(&current)?;
+                kb.write_lighting(&cfg)
+            }
             None => anyhow::bail!("keyboard not connected"),
         });
         match result {
@@ -434,7 +451,10 @@ fn segmented(ui: &mut egui::Ui, value: &mut u8, labels: &[&str]) {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let t = ctx.input(|i| i.time) as f32;
-        ctx.request_repaint();
+        // The previews are animated: about 30 frames per second, and none while minimized.
+        if !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        }
 
         egui::TopBottomPanel::bottom("status")
             .frame(egui::Frame::none().fill(PANEL).inner_margin(vec2(16.0, 10.0)))
