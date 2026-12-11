@@ -3,6 +3,8 @@
 
 mod gui;
 mod protocol;
+mod update;
+mod updater;
 
 use anyhow::{bail, Result};
 use protocol::*;
@@ -16,6 +18,9 @@ Usage:
   rem83-led modes                   List the effects and their numbers
   rem83-led set <mode> [brightness 0-4] [speed 0-4] [fixed|rainbow]
   rem83-led restore <file.bin>      Restore a backup
+  rem83-led update                  Install the latest release, if newer
+  rem83-led update --check          Only check whether a newer release exists
+  rem83-led version                 Print the version
 ";
 
 /// With `windows_subsystem = "windows"` the process has no console, so for
@@ -30,6 +35,7 @@ fn attach_console() {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    update::cleanup_previous();
     if args.is_empty() {
         if let Err(e) = gui::run() {
             eprintln!("{e:#}");
@@ -116,6 +122,21 @@ fn cli(args: &[String]) -> Result<()> {
             let backup = save_backup(&current)?;
             kb.write_lighting(&cfg)?;
             println!("Restored from {path}. Previous settings saved to: {}", backup.display());
+        }
+        "version" => println!("rem83-led {}", env!("CARGO_PKG_VERSION")),
+        "update" => {
+            let current = env!("CARGO_PKG_VERSION");
+            match updater::check().map_err(anyhow::Error::msg)? {
+                None => println!("rem83-led {current} is the latest version."),
+                Some(r) if args.get(1).map(String::as_str) == Some("--check") => {
+                    println!("rem83-led {} is available (installed: {current}): {}", update::format_version(r.version), r.page_url());
+                }
+                Some(r) => {
+                    println!("Updating rem83-led {current} -> {}...", update::format_version(r.version));
+                    updater::install(&r).map_err(anyhow::Error::msg)?;
+                    println!("Done. The new version is starting.");
+                }
+            }
         }
         _ => print!("{USAGE}"),
     }

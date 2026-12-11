@@ -1,9 +1,11 @@
 use crate::protocol::*;
+use crate::update::{format_version, Release};
+use crate::updater;
 use eframe::egui::{
     self, ecolor::Hsva, vec2, Align, Color32, Layout, Rect, RichText, Rounding,
     Sense, Stroke,
 };
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 // ---------- Palette ----------
 const BG: Color32 = Color32::from_rgb(13, 14, 19);
@@ -202,6 +204,18 @@ struct App {
     applied: (u8, ModeParams),
     backed_up: bool,
     status: (String, bool),
+    update: Arc<Mutex<UpdateState>>,
+    /// Status messages from the update thread, shown in the status bar.
+    update_msg: Arc<Mutex<Option<(String, bool)>>>,
+    auto_check: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum UpdateState {
+    Idle,
+    Checking,
+    Available(Release),
+    Installing(Release),
 }
 
 impl App {
@@ -215,9 +229,78 @@ impl App {
             applied: (3, p),
             backed_up: false,
             status: (String::new(), true),
+            update: Arc::new(Mutex::new(UpdateState::Idle)),
+            update_msg: Arc::new(Mutex::new(None)),
+            auto_check: updater::auto_check(),
         };
         app.connect();
+        if app.auto_check {
+            app.check_updates(false);
+        }
         app
+    }
+
+    /// Looks for a newer release in the background. `manual` reports "up to date" and errors
+    /// too; the automatic check at start-up stays quiet unless there is something new.
+    fn check_updates(&self, manual: bool) {
+        let (state, msg) = (self.update.clone(), self.update_msg.clone());
+        {
+            let mut s = state.lock().unwrap();
+            if matches!(*s, UpdateState::Checking | UpdateState::Installing(_)) {
+                return;
+            }
+            *s = UpdateState::Checking;
+        }
+        std::thread::spawn(move || {
+            let result = updater::check();
+            let next = match &result {
+                Ok(Some(r)) => UpdateState::Available(r.clone()),
+                _ => UpdateState::Idle,
+            };
+            *state.lock().unwrap() = next;
+            let report = match result {
+                Ok(Some(r)) => Some((format!("Version {} is available", format_version(r.version)), true)),
+                Ok(None) if manual => Some((format!("REM83 LED {} is up to date", env!("CARGO_PKG_VERSION")), true)),
+                Err(e) if manual => Some((format!("Could not check for updates: {e}"), false)),
+                _ => None,
+            };
+            if report.is_some() {
+                *msg.lock().unwrap() = report;
+            }
+        });
+    }
+
+    fn install_update(&self, r: Release) {
+        let (state, msg) = (self.update.clone(), self.update_msg.clone());
+        *state.lock().unwrap() = UpdateState::Installing(r.clone());
+        std::thread::spawn(move || match updater::install(&r) {
+            // The installer or the new exe takes over from here.
+            Ok(()) => std::process::exit(0),
+            Err(e) => {
+                *state.lock().unwrap() = UpdateState::Available(r);
+                *msg.lock().unwrap() = Some((format!("Update failed: {e}"), false));
+            }
+        });
+    }
+
+    fn update_badge(&mut self, ui: &mut egui::Ui) {
+        let state = self.update.lock().unwrap().clone();
+        match state {
+            UpdateState::Available(r) => {
+                let label = format!("⬆  Update to {}", format_version(r.version));
+                let btn = egui::Button::new(RichText::new(label).strong().color(Color32::WHITE)).fill(ACCENT);
+                let how = if updater::installed() { "runs the installer" } else { "replaces this exe" };
+                if ui.add(btn).on_hover_text(format!("Downloads the release, checks its checksum, {how} and restarts")).clicked() {
+                    self.install_update(r.clone());
+                }
+                ui.hyperlink_to("What's new", r.page_url());
+            }
+            UpdateState::Installing(r) => {
+                ui.spinner();
+                ui.label(RichText::new(format!("Updating to {}…", format_version(r.version))).color(TEXT_DIM));
+            }
+            UpdateState::Idle | UpdateState::Checking => {}
+        }
     }
 
     fn set_status(&mut self, msg: impl Into<String>, ok: bool) {
@@ -329,6 +412,8 @@ impl App {
                 let pulse = 0.6 + 0.4 * (t * 3.0).sin().abs();
                 ui.painter().circle_filled(r.center(), 6.0, col.gamma_multiply(0.25 * pulse));
                 ui.painter().circle_filled(r.center(), 4.0, col);
+                ui.add_space(12.0);
+                self.update_badge(ui);
             });
         });
     }
@@ -451,6 +536,9 @@ fn segmented(ui: &mut egui::Ui, value: &mut u8, labels: &[&str]) {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let t = ctx.input(|i| i.time) as f32;
+        if let Some(m) = self.update_msg.lock().unwrap().take() {
+            self.status = m;
+        }
         // The previews are animated: about 30 frames per second, and none while minimized.
         if !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
@@ -463,6 +551,19 @@ impl eframe::App for App {
                     let (msg, ok) = &self.status;
                     ui.label(RichText::new(msg).color(if *ok { TEXT_DIM } else { BAD }));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let checking = *self.update.lock().unwrap() == UpdateState::Checking;
+                        ui.menu_button(format!("v{}", env!("CARGO_PKG_VERSION")), |ui| {
+                            if ui.add_enabled(!checking, egui::Button::new("Check for updates now")).clicked() {
+                                self.check_updates(true);
+                                ui.close_menu();
+                            }
+                            if ui.checkbox(&mut self.auto_check, "Check for updates at start-up").changed() {
+                                updater::set_auto_check(self.auto_check);
+                            }
+                            ui.hyperlink_to("Releases on GitHub", format!("https://github.com/{}/releases", updater::REPO));
+                        })
+                        .response
+                        .on_hover_text("Version and updates");
                         if ui.button("Open backups").on_hover_text(backup_dir().display().to_string()).clicked() {
                             let _ = std::fs::create_dir_all(backup_dir());
                             let _ = std::process::Command::new("explorer").arg(backup_dir()).spawn();
