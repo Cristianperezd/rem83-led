@@ -4,6 +4,19 @@ All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/) and the format is based on
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.1.5] - 2026-12-11
+
+### Added
+- Color choice for every effect: red, yellow, green, cyan, blue, magenta, white or rainbow,
+  as swatches in the app and as names in `rem83-led set` (for example `set 1 4 2 blue`). These
+  are the keyboard's own seven colors plus rainbow, the same ones its Fn shortcuts cycle
+  through, so only the effect's color byte in block `B6` changes; block `B8` is never written.
+- `rem83-led dump` shows each effect's color by name.
+
+### Changed
+- The preview uses the chosen color. `fixed` is still accepted in `set` and keeps the current
+  single color.
+
 ## [0.1.4] - 2026-12-11
 
 ### Added
@@ -70,6 +83,7 @@ First public release.
 - `probe` binary that lists the keyboard's HID interfaces without sending anything.
 - Inno Setup installer and portable executable, built and published by GitHub Actions.
 
+[0.1.5]: https://github.com/Cristianperezd/rem83-led/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/Cristianperezd/rem83-led/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/Cristianperezd/rem83-led/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/Cristianperezd/rem83-led/compare/v0.1.1...v0.1.2

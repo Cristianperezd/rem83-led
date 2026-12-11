@@ -35,7 +35,7 @@ REM83 keyboard. It talks to the keyboard directly over USB HID and writes the
 settings to the keyboard's own memory, so they persist without the app running.
 
 - **21 built-in effects**, including static, breathing, rainbow, ripples, waterfall and reactive.
-- **Brightness and speed** control (five levels each), with rainbow or single-color variants.
+- **Brightness, speed and color** control: five levels each, and the keyboard's seven colors or rainbow.
 - **Live preview** of the selected effect on a rendered 75% layout before applying it.
 - **Automatic backups** of the keyboard's original configuration, restorable at any time.
 - **Updates from the app**: checks GitHub for new releases and installs them with one click (can be turned off).
@@ -88,7 +88,7 @@ The same executable provides a command-line interface when called with arguments
 | `rem83-led` | Open the graphical interface. |
 | `rem83-led dump` | Print the current lighting configuration (read-only). |
 | `rem83-led modes` | List the available effects and their numbers. |
-| `rem83-led set <mode> [brightness] [speed] [fixed\|rainbow]` | Apply an effect. Brightness and speed range from `0` to `4`. |
+| `rem83-led set <mode> [brightness] [speed] [color]` | Apply an effect. Brightness and speed range from `0` to `4`; color is `red`, `yellow`, `green`, `cyan`, `blue`, `magenta`, `white` or `rainbow`. |
 | `rem83-led restore <file.bin>` | Write a previously saved backup back to the keyboard. |
 | `rem83-led update [--check]` | Install the latest release, or only check for one. |
 | `rem83-led version` | Print the installed version. |
@@ -96,6 +96,9 @@ The same executable provides a command-line interface when called with arguments
 ```powershell
 # Rainbow effect at full brightness and medium speed
 rem83-led set 3 4 2 rainbow
+
+# Static blue at full brightness
+rem83-led set 1 4 2 blue
 ```
 
 ## How it works
@@ -136,7 +139,7 @@ is written back as zeros, as OpenRGB does. A shorter answer is refused.
 | `0x02` | 1 | Block ID (`B6`) |
 | `0x0E` | 2 | Marker `5A A5` |
 | `0x15` | 1 | Active effect, `00` (off) to `14` |
-| `0x24 + 2·n` | 1 | Color style for effect *n*: `07` rainbow, `00` single color |
+| `0x24 + 2·n` | 1 | Color for effect *n*: `00`–`06` palette (red, yellow, green, cyan, blue, magenta, white), `07` rainbow |
 | `0x25 + 2·n` | 1 | Effect *n* settings: high nibble speed (`0`–`4`), low nibble brightness (`0`–`4`) |
 
 </details>
@@ -193,7 +196,8 @@ Commit messages and pull request titles follow
 - [x] Effect, brightness and speed control
 - [x] Automatic backups and restore
 - [x] Installer and portable builds
-- [ ] Custom single-color selection (block `B8`)
+- [x] Palette color per effect
+- [ ] Custom RGB color (block `B8`)
 - [ ] Per-key lighting (block `BC`)
 - [ ] System tray integration and profiles
 
