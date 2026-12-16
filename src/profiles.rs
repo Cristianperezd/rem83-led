@@ -7,11 +7,13 @@
 //!
 //! They are stored in `%APPDATA%\rem83-led\profiles.txt`, one per line:
 //! `name<TAB>effect<TAB>brightness<TAB>speed<TAB>color`. A file that cannot be read is
-//! reported and never overwritten.
+//! reported and never overwritten. Every change goes through [`update`], which holds a lock
+//! while it reloads, edits and saves, so the app and the command line never overwrite each
+//! other's edits.
 
 use crate::protocol::{backup_dir, color_name, mode_name, parse_color, ModeParams, MODES, RAINBOW};
 use anyhow::{bail, Context, Result};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const MAX_NAME_LEN: usize = 32;
 
@@ -31,12 +33,16 @@ pub fn path() -> PathBuf {
     backup_dir().join("profiles.txt")
 }
 
-/// Trims a profile name and checks it can be stored: not empty, at most [`MAX_NAME_LEN`]
-/// characters and no tabs, line breaks or other control characters.
+/// Trims a profile name and checks it can be stored: not empty, not starting with `#` (the
+/// file's comment marker), at most [`MAX_NAME_LEN`] characters and no tabs, line breaks or
+/// other control characters.
 pub fn validate_name(name: &str) -> Result<String> {
     let name = name.trim();
     if name.is_empty() {
         bail!("the profile name is empty");
+    }
+    if name.starts_with('#') {
+        bail!("the profile name cannot start with `#`");
     }
     if name.chars().count() > MAX_NAME_LEN {
         bail!("the profile name is longer than {MAX_NAME_LEN} characters");
@@ -95,7 +101,7 @@ pub fn parse(text: &str) -> Result<Vec<Profile>> {
         if line.trim().is_empty() || line.trim_start().starts_with('#') {
             continue;
         }
-        let p = parse_line(line).with_context(|| format!("{} line {}", path().display(), i + 1))?;
+        let p = parse_line(line).with_context(|| format!("line {}", i + 1))?;
         upsert(&mut list, p);
     }
     Ok(list)
@@ -112,20 +118,55 @@ pub fn serialize(list: &[Profile]) -> String {
 
 /// Reads the saved profiles; none if the file does not exist yet.
 pub fn load() -> Result<Vec<Profile>> {
-    match std::fs::read_to_string(path()) {
-        Ok(text) => parse(&text),
+    load_from(&path())
+}
+
+/// Applies `change` to the profiles as saved right now and saves the result, holding an
+/// exclusive lock throughout. Nothing is written if the file cannot be read, if `change` fails
+/// or if any profile is invalid. Returns what `change` returned and the list as saved.
+pub fn update<T>(change: impl FnOnce(&mut Vec<Profile>) -> Result<T>) -> Result<(T, Vec<Profile>)> {
+    update_at(&path(), change)
+}
+
+fn load_from(path: &Path) -> Result<Vec<Profile>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => parse(&text).with_context(|| format!("{} is not valid", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(e).with_context(|| format!("cannot read {}", path().display())),
+        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
     }
 }
 
-pub fn save(list: &[Profile]) -> Result<()> {
-    let path = path();
-    std::fs::create_dir_all(backup_dir())?;
+fn update_at<T>(path: &Path, change: impl FnOnce(&mut Vec<Profile>) -> Result<T>) -> Result<(T, Vec<Profile>)> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    // A lock file that is never deleted: the OS releases the lock when it is dropped, or if
+    // the process dies, so no stale lock can be left behind.
+    let lock_path = path.with_extension("lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .with_context(|| format!("cannot open {}", lock_path.display()))?;
+    lock.lock().with_context(|| format!("cannot lock {}", lock_path.display()))?;
+    let mut list = load_from(path)?;
+    let out = change(&mut list)?;
+    save_to(path, &list)?;
+    Ok((out, list))
+}
+
+fn save_to(path: &Path, list: &[Profile]) -> Result<()> {
+    // Never write anything `parse` would reject on the next start.
+    for p in list {
+        validate_name(&p.name)
+            .and_then(|_| validate(p.mode, p.params))
+            .with_context(|| format!("profile \"{}\" cannot be saved", p.name))?;
+    }
     // Write to a temporary file first, so a failed write never leaves a truncated file.
     let tmp = path.with_extension("txt.tmp");
-    std::fs::write(&tmp, serialize(list))?;
-    std::fs::rename(&tmp, &path).with_context(|| format!("cannot write {}", path.display()))
+    std::fs::write(&tmp, serialize(list)).with_context(|| format!("cannot write {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("cannot write {}", path.display()))
 }
 
 /// Finds a profile by name, ignoring case.
@@ -171,6 +212,7 @@ mod tests {
             profile("Night mode", 1, 1, 0, 4),
             profile("Off", 0, 0, 0, 0),
             profile("Odd color", 2, 3, 3, 0x30),
+            profile("C# build", 1, 4, 2, 6),
         ];
         let text = serialize(&list);
         assert!(text.contains("Gaming\t3\t4\t2\trainbow\n"));
@@ -206,6 +248,9 @@ mod tests {
     #[test]
     fn names() {
         assert_eq!(validate_name("  Gaming ").unwrap(), "Gaming");
+        assert!(validate_name("#Gaming").is_err());
+        assert!(validate_name("  #Gaming").is_err());
+        assert_eq!(validate_name("C#").unwrap(), "C#");
         assert!(validate_name("   ").is_err());
         assert!(validate_name("a\tb").is_err());
         assert!(validate_name("a\nb").is_err());
@@ -224,5 +269,75 @@ mod tests {
         assert!(!remove(&mut list, "work"));
         assert!(remove(&mut list, "Gaming"));
         assert!(list.is_empty());
+    }
+
+    /// A fresh profiles path in its own temporary folder.
+    fn temp_path(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rem83-led-test-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("profiles.txt")
+    }
+
+    fn names_in(list: &[Profile]) -> Vec<&str> {
+        let mut names: Vec<&str> = list.iter().map(|p| p.name.as_str()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn two_clients_keep_each_others_edits() {
+        let path = temp_path("clients");
+        // The app loads the list at start-up and keeps it.
+        let app_cache = load_from(&path).unwrap();
+        assert!(app_cache.is_empty());
+        // Meanwhile the command line saves a profile.
+        update_at(&path, |list| Ok(upsert(list, profile("Gaming", 1, 4, 2, 4)))).unwrap();
+        // The app saves another one: it must not write back its stale copy.
+        let (_, saved) = update_at(&path, |list| Ok(upsert(list, profile("Work", 13, 3, 1, 6)))).unwrap();
+        assert_eq!(names_in(&saved), ["Gaming", "Work"]);
+        // Deleting from either side keeps the rest.
+        let (_, saved) = update_at(&path, |list| Ok(remove(list, "Work"))).unwrap();
+        assert_eq!(names_in(&saved), ["Gaming"]);
+        assert_eq!(names_in(&load_from(&path).unwrap()), ["Gaming"]);
+    }
+
+    #[test]
+    fn concurrent_updates_are_not_lost() {
+        let path = temp_path("concurrent");
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    update_at(&path, |list| Ok(upsert(list, profile(&format!("P{i}"), 1, 4, 2, 0)))).unwrap();
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(load_from(&path).unwrap().len(), 8);
+    }
+
+    #[test]
+    fn failed_updates_leave_the_file_intact() {
+        let path = temp_path("failed");
+        update_at(&path, |list| Ok(upsert(list, profile("Gaming", 1, 4, 2, 4)))).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        // A value the keyboard can report but a profile cannot hold (brightness is 4 bits).
+        let err = update_at(&path, |list| Ok(upsert(list, profile("Bright", 1, 5, 2, 4)))).unwrap_err();
+        assert!(format!("{err:#}").contains("Bright"), "{err:#}");
+        // A name that would read back as a comment.
+        assert!(update_at(&path, |list| Ok(upsert(list, profile("#Gaming", 1, 4, 2, 4)))).is_err());
+        // A change that fails by itself.
+        assert!(update_at(&path, |_| -> Result<()> { bail!("nope") }).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        // A file broken by hand is reported and never overwritten.
+        let broken = b"Gaming\t1\t4\n".to_vec();
+        std::fs::write(&path, &broken).unwrap();
+        let err = update_at(&path, |list| Ok(upsert(list, profile("Work", 13, 3, 1, 6)))).unwrap_err();
+        assert!(format!("{err:#}").contains("line 1"), "{err:#}");
+        assert_eq!(std::fs::read(&path).unwrap(), broken);
     }
 }
