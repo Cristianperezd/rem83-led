@@ -13,7 +13,9 @@ Versions follow [Semantic Versioning](https://semver.org/) and the format is bas
   `rem83-led profile`, `profile save`, `profile apply` and `profile delete`. Applying a profile
   goes through the same read, check and backup steps as any other change, and only the bytes
   that `set` already writes in block `B6` change. Profiles are kept in
-  `%APPDATA%\rem83-led\profiles.txt`.
+  `%APPDATA%\rem83-led\profiles.txt`; the app and the command line reload it under a lock
+  before every change, so neither overwrites the other's edits, and a file that cannot be read
+  is never overwritten.
 
 ### Changed
 - The "Approximate preview" caption is now inside the preview panel.

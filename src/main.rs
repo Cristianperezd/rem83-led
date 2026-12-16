@@ -178,9 +178,9 @@ fn profile_cli(args: &[String]) -> Result<()> {
             None => bail!("missing profile name"),
         }
     };
-    let mut list = profiles::load()?;
     match args.first().map(String::as_str) {
         None | Some("list") => {
+            let list = profiles::load()?;
             if list.is_empty() {
                 println!("No saved profiles. Create one with `rem83-led profile save <name>`.");
             }
@@ -210,14 +210,14 @@ fn profile_cli(args: &[String]) -> Result<()> {
                 _ => bail!("give all of <mode> <brightness> <speed> <color>, or none to save the keyboard's current effect"),
             };
             profiles::validate(mode, params)?;
-            let replaced = profiles::upsert(&mut list, profiles::Profile { name: name.clone(), mode, params });
-            profiles::save(&list)?;
+            let profile = profiles::Profile { name: name.clone(), mode, params };
+            let (replaced, _) = profiles::update(|list| Ok(profiles::upsert(list, profile)))?;
             let verb = if replaced { "Updated" } else { "Saved" };
             println!("{verb} profile \"{name}\": {}", profiles::describe(mode, params));
         }
         Some("apply") => {
             let name = name()?;
-            let Some(p) = profiles::find(&list, &name).cloned() else {
+            let Some(p) = profiles::find(&profiles::load()?, &name).cloned() else {
                 bail!("no profile named \"{name}\" (see `rem83-led profile`)");
             };
             let backup = write_effect(p.mode, |params| {
@@ -228,10 +228,10 @@ fn profile_cli(args: &[String]) -> Result<()> {
         }
         Some("delete") => {
             let name = name()?;
-            if !profiles::remove(&mut list, &name) {
-                bail!("no profile named \"{name}\"");
-            }
-            profiles::save(&list)?;
+            profiles::update(|list| match profiles::remove(list, &name) {
+                true => Ok(()),
+                false => bail!("no profile named \"{name}\""),
+            })?;
             println!("Deleted profile \"{name}\".");
         }
         Some(other) => bail!("unknown profile command `{other}` (list, save, apply or delete)"),

@@ -422,10 +422,11 @@ impl App {
             Ok(n) => n,
             Err(e) => return self.set_status(format!("{e}"), false),
         };
-        let mut list = self.profiles.clone();
-        let replaced = profiles::upsert(&mut list, Profile { name: name.clone(), mode: self.mode, params: self.params });
-        match profiles::save(&list) {
-            Ok(()) => {
+        // `update` reloads the file under a lock, so profiles saved from the command line
+        // since start-up are kept (and now shown).
+        let profile = Profile { name: name.clone(), mode: self.mode, params: self.params };
+        match profiles::update(|list| Ok(profiles::upsert(list, profile))) {
+            Ok((replaced, list)) => {
                 self.profiles = list;
                 self.new_profile.clear();
                 let verb = if replaced { "Updated" } else { "Saved" };
@@ -436,10 +437,8 @@ impl App {
     }
 
     fn delete_profile(&mut self, name: &str) {
-        let mut list = self.profiles.clone();
-        profiles::remove(&mut list, name);
-        match profiles::save(&list) {
-            Ok(()) => {
+        match profiles::update(|list| Ok(profiles::remove(list, name))) {
+            Ok((_, list)) => {
                 self.profiles = list;
                 self.set_status(format!("Deleted profile \"{name}\""), true);
             }
