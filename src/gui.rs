@@ -229,6 +229,8 @@ struct App {
     new_profile: String,
     /// The name field is shown: `Some(true)` on the frame it appears (to focus it).
     naming: Option<bool>,
+    /// Height of the apply button and its note, from the last frame.
+    footer_height: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -257,6 +259,7 @@ impl App {
             profiles_error: None,
             new_profile: String::new(),
             naming: None,
+            footer_height: 0.0,
         };
         match profiles::load() {
             Ok(list) => app.profiles = list,
@@ -446,7 +449,7 @@ impl App {
     /// Saved profiles as chips (click to select, right-click to update or delete) and, at the
     /// right, a button to save the current selection as a new one.
     fn profiles_bar(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("PROFILES").size(12.0).color(TEXT_DIM).strong());
+        section_label(ui, "PROFILES");
         if let Some(e) = &self.profiles_error {
             ui.label(RichText::new("Profiles could not be read").size(12.0).color(BAD)).on_hover_text(e);
             return;
@@ -569,13 +572,14 @@ impl App {
         });
     }
 
-    fn effects_grid(&mut self, ui: &mut egui::Ui, t: f32) {
-        ui.label(RichText::new("EFFECTS").size(12.0).color(TEXT_DIM).strong());
-        egui::ScrollArea::vertical().id_salt("effects").show(ui, |ui| {
+    /// Effect tiles in a scrollable grid, on a panel `height` tall.
+    fn effects_grid(&mut self, ui: &mut egui::Ui, t: f32, height: f32) {
+        const GAP: f32 = 8.0;
+        panel(ui, height, |ui| egui::ScrollArea::vertical().id_salt("effects").show(ui, |ui| {
             let avail = ui.available_width();
-            let cols = ((avail + 8.0) / 150.0).floor().max(1.0) as usize;
-            let tile_w = (avail - 8.0 * (cols as f32 - 1.0)) / cols as f32;
-            egui::Grid::new("grid").spacing(vec2(8.0, 8.0)).show(ui, |ui| {
+            let cols = ((avail + GAP) / 150.0).floor().max(1.0) as usize;
+            let tile_w = (avail - GAP * (cols as f32 - 1.0)) / cols as f32;
+            egui::Grid::new("grid").spacing(vec2(GAP, GAP)).show(ui, |ui| {
                 for (i, (m, name)) in MODES.iter().enumerate() {
                     if self.effect_tile(ui, *m, name, tile_w, t) {
                         self.mode = *m;
@@ -588,7 +592,7 @@ impl App {
                     }
                 }
             });
-        });
+        }));
     }
 
     fn effect_tile(&self, ui: &mut egui::Ui, m: u8, name: &str, w: f32, t: f32) -> bool {
@@ -625,31 +629,32 @@ impl App {
         resp.clicked()
     }
 
-    fn settings(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::none()
-            .fill(PANEL)
-            .stroke(Stroke::new(1.0_f32, BORDER))
-            .rounding(Rounding::same(14.0))
-            .inner_margin(16.0)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new("SETTINGS").size(12.0).color(TEXT_DIM).strong());
-                ui.label(RichText::new(mode_name(self.mode)).size(18.0).strong().color(Color32::WHITE));
-                ui.add_space(6.0);
+    /// Settings panel, at least `height` tall, with the apply button at the bottom.
+    fn settings(&mut self, ui: &mut egui::Ui, height: f32) {
+        panel(ui, height, |ui| {
+            // The panel's content is at least this tall (set by `panel`).
+            let (top, min_height) = (ui.cursor().top(), ui.min_rect().height());
+            ui.label(RichText::new(mode_name(self.mode)).size(18.0).strong().color(Color32::WHITE));
 
-                let enabled = self.mode != 0;
-                ui.add_enabled_ui(enabled, |ui| {
-                    ui.label(RichText::new("Brightness").color(TEXT_DIM));
-                    segmented(ui, &mut self.params.brightness, &["0", "1", "2", "3", "4"]);
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("Speed").color(TEXT_DIM));
-                    segmented(ui, &mut self.params.speed, &["0", "1", "2", "3", "4"]);
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("Color").color(TEXT_DIM));
-                    color_picker(ui, &mut self.params.color);
-                });
+            let enabled = self.mode != 0;
+            ui.add_enabled_ui(enabled, |ui| {
+                ui.label(RichText::new("Brightness").color(TEXT_DIM));
+                segmented(ui, &mut self.params.brightness, &["0", "1", "2", "3", "4"]);
+                ui.add_space(4.0);
+                ui.label(RichText::new("Speed").color(TEXT_DIM));
+                segmented(ui, &mut self.params.speed, &["0", "1", "2", "3", "4"]);
+                ui.add_space(4.0);
+                ui.label(RichText::new("Color").color(TEXT_DIM));
+                color_picker(ui, &mut self.params.color);
+            });
 
-                ui.add_space(12.0);
+            ui.add_space(4.0);
+            // When there is room, push the button and its note to the bottom of the card.
+            let spare = min_height - (ui.cursor().top() - top) - self.footer_height;
+            if spare > 0.0 {
+                ui.add_space(spare);
+            }
+            let footer = ui.scope(|ui| {
                 let dirty = self.dirty();
                 let label = if dirty { "Apply changes" } else { "Applied" };
                 let btn = egui::Button::new(RichText::new(label).size(15.0).strong().color(Color32::WHITE))
@@ -659,11 +664,37 @@ impl App {
                 if ui.add_enabled(self.cfg.is_some(), btn).clicked() {
                     self.apply();
                 }
-                if dirty {
-                    ui.label(RichText::new("You have unapplied changes").size(12.0).color(TEXT_DIM));
-                }
+                // Always takes its line, so the button does not move when the note changes.
+                let note = match (self.cfg.is_some(), dirty) {
+                    (false, _) => " ",
+                    (true, true) => "You have unapplied changes",
+                    (true, false) => "No pending changes",
+                };
+                ui.label(RichText::new(note).size(12.0).color(TEXT_DIM));
             });
+            self.footer_height = footer.response.rect.height();
+        });
     }
+}
+
+/// Bordered panel at least `height` tall (outer size), filling the available width.
+fn panel<R>(ui: &mut egui::Ui, height: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    const MARGIN: f32 = 16.0;
+    egui::Frame::none()
+        .fill(PANEL)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .rounding(Rounding::same(14.0))
+        .inner_margin(MARGIN)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height((height - 2.0 * MARGIN - 1.0).max(0.0));
+            add(ui)
+        })
+        .inner
+}
+
+fn section_label(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(12.0).color(TEXT_DIM).strong());
 }
 
 /// One swatch per palette color plus rainbow.
@@ -769,7 +800,7 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 self.header(ui, t);
                 ui.add_space(12.0);
-                draw_keyboard(ui, self.mode, self.params, t, 190.0);
+                draw_keyboard(ui, self.mode, self.params, t, 170.0);
                 ui.add_enabled_ui(self.cfg.is_some(), |ui| {
                     ui.allocate_ui_with_layout(vec2(ui.available_width(), 30.0), Layout::left_to_right(Align::Center), |ui| self.profiles_bar(ui));
                 });
@@ -779,11 +810,19 @@ impl eframe::App for App {
                 let right_w = 270.0;
                 ui.horizontal_top(|ui| {
                     let down = Layout::top_down(Align::Min);
+                    // Both columns: a section label, then content that starts and ends at the
+                    // same height.
                     ui.allocate_ui_with_layout(vec2(avail.x - right_w - 12.0, avail.y), down, |ui| {
-                        ui.add_enabled_ui(self.cfg.is_some(), |ui| self.effects_grid(ui, t));
+                        section_label(ui, "EFFECTS");
+                        let height = ui.available_height();
+                        ui.add_enabled_ui(self.cfg.is_some(), |ui| self.effects_grid(ui, t, height));
                     });
                     ui.allocate_ui_with_layout(vec2(right_w, avail.y), down, |ui| {
-                        egui::ScrollArea::vertical().id_salt("settings").show(ui, |ui| ui.add_enabled_ui(self.cfg.is_some(), |ui| self.settings(ui)));
+                        section_label(ui, "SETTINGS");
+                        let height = ui.available_height();
+                        egui::ScrollArea::vertical()
+                            .id_salt("settings")
+                            .show(ui, |ui| ui.add_enabled_ui(self.cfg.is_some(), |ui| self.settings(ui, height)));
                     });
                 });
             });

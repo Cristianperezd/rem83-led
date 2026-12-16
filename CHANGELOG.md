@@ -19,6 +19,11 @@ Versions follow [Semantic Versioning](https://semver.org/) and the format is bas
 
 ### Changed
 - The "Approximate preview" caption is now inside the preview panel.
+- Effects and settings line up: both sit on panels of the same style that start and end at
+  the same height, with their labels outside, at any window size. The apply button stays at
+  the bottom of the settings panel, and its note always keeps its line so the button no longer
+  jumps when there are unapplied changes.
+- New screenshot in the README.
 
 ## [0.1.5] - 2026-12-11
 
