@@ -668,7 +668,7 @@ impl App {
                 let note = match (self.cfg.is_some(), dirty) {
                     (false, _) => " ",
                     (true, true) => "You have unapplied changes",
-                    (true, false) => "Stored on the keyboard",
+                    (true, false) => "No pending changes",
                 };
                 ui.label(RichText::new(note).size(12.0).color(TEXT_DIM));
             });
