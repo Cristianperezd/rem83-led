@@ -2,6 +2,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod gui;
+mod profiles;
 mod protocol;
 mod update;
 mod updater;
@@ -20,6 +21,12 @@ Usage:
                                     color: red, yellow, green, cyan, blue, magenta,
                                     white or rainbow
   rem83-led restore <file.bin>      Restore a backup
+  rem83-led profile                 List the saved profiles
+  rem83-led profile save <name> [<mode> <brightness> <speed> <color>]
+                                    Save the keyboard's current effect as a profile,
+                                    or the given settings
+  rem83-led profile apply <name>    Apply a saved profile
+  rem83-led profile delete <name>   Delete a saved profile
   rem83-led update                  Install the latest release, if newer
   rem83-led update --check          Only check whether a newer release exists
   rem83-led version                 Print the version
@@ -91,12 +98,7 @@ fn cli(args: &[String]) -> Result<()> {
                 }
             };
             let (brightness, speed) = (level(2)?, level(3)?);
-            let kb = Keyboard::open()?;
-            let mut cfg = kb.read_lighting()?;
-            cfg.validate()?;
-            let backup = save_backup(&cfg)?;
-            cfg.set_mode(mode);
-            if let Some(mut p) = cfg.params(mode) {
+            let backup = write_effect(mode, |p| {
                 if let Some(b) = brightness {
                     p.brightness = b;
                 }
@@ -111,11 +113,11 @@ fn cli(args: &[String]) -> Result<()> {
                         None => bail!("unknown color `{c}` (red, yellow, green, cyan, blue, magenta, white or rainbow)"),
                     };
                 }
-                cfg.set_params(mode, p);
-            }
-            kb.write_lighting(&cfg)?;
+                Ok(())
+            })?;
             println!("Applied {}. Previous settings saved to: {}", mode_name(mode), backup.display());
         }
+        "profile" | "profiles" => profile_cli(&args[1..])?,
         "restore" => {
             let Some(path) = args.get(1) else { bail!("missing file argument") };
             let cfg = load_backup(path.as_ref())?;
@@ -142,6 +144,97 @@ fn cli(args: &[String]) -> Result<()> {
             }
         }
         _ => print!("{USAGE}"),
+    }
+    Ok(())
+}
+
+/// Reads the lighting block, checks it, saves a backup, selects `mode`, lets `edit` change its
+/// settings and writes the block back. Returns the backup's path.
+fn write_effect(mode: u8, edit: impl FnOnce(&mut ModeParams) -> Result<()>) -> Result<std::path::PathBuf> {
+    let kb = Keyboard::open()?;
+    let mut cfg = kb.read_lighting()?;
+    cfg.validate()?;
+    // Settle the new values before anything is written.
+    let params = match cfg.params(mode) {
+        Some(mut p) => {
+            edit(&mut p)?;
+            Some(p)
+        }
+        None => None,
+    };
+    let backup = save_backup(&cfg)?;
+    cfg.set_mode(mode);
+    if let Some(p) = params {
+        cfg.set_params(mode, p);
+    }
+    kb.write_lighting(&cfg)?;
+    Ok(backup)
+}
+
+fn profile_cli(args: &[String]) -> Result<()> {
+    let name = || -> Result<String> {
+        match args.get(1) {
+            Some(n) => profiles::validate_name(n),
+            None => bail!("missing profile name"),
+        }
+    };
+    match args.first().map(String::as_str) {
+        None | Some("list") => {
+            let list = profiles::load()?;
+            if list.is_empty() {
+                println!("No saved profiles. Create one with `rem83-led profile save <name>`.");
+            }
+            for p in &list {
+                println!("  {:<w$}  {}", p.name, profiles::describe(p.mode, p.params), w = 20);
+            }
+        }
+        Some("save") => {
+            let name = name()?;
+            let (mode, params) = match &args[2..] {
+                // Without settings: what the keyboard shows now (read-only).
+                [] => {
+                    let cfg = Keyboard::open()?.read_lighting()?;
+                    cfg.validate()?;
+                    let mode = cfg.mode();
+                    let params = cfg.params(mode).unwrap_or(ModeParams { brightness: 0, speed: 0, color: 0 });
+                    (mode, params)
+                }
+                [mode] if mode == "0" => (0, ModeParams { brightness: 0, speed: 0, color: 0 }),
+                [mode, brightness, speed, color] => {
+                    let color = parse_color(color).ok_or_else(|| {
+                        anyhow::anyhow!("unknown color `{color}` (red, yellow, green, cyan, blue, magenta, white or rainbow)")
+                    })?;
+                    let params = ModeParams { brightness: brightness.parse()?, speed: speed.parse()?, color };
+                    (mode.parse()?, params)
+                }
+                _ => bail!("give all of <mode> <brightness> <speed> <color>, or none to save the keyboard's current effect"),
+            };
+            profiles::validate(mode, params)?;
+            let profile = profiles::Profile { name: name.clone(), mode, params };
+            let (replaced, _) = profiles::update(|list| Ok(profiles::upsert(list, profile)))?;
+            let verb = if replaced { "Updated" } else { "Saved" };
+            println!("{verb} profile \"{name}\": {}", profiles::describe(mode, params));
+        }
+        Some("apply") => {
+            let name = name()?;
+            let Some(p) = profiles::find(&profiles::load()?, &name).cloned() else {
+                bail!("no profile named \"{name}\" (see `rem83-led profile`)");
+            };
+            let backup = write_effect(p.mode, |params| {
+                *params = p.params;
+                Ok(())
+            })?;
+            println!("Applied profile \"{}\": {}. Previous settings saved to: {}", p.name, profiles::describe(p.mode, p.params), backup.display());
+        }
+        Some("delete") => {
+            let name = name()?;
+            profiles::update(|list| match profiles::remove(list, &name) {
+                true => Ok(()),
+                false => bail!("no profile named \"{name}\""),
+            })?;
+            println!("Deleted profile \"{name}\".");
+        }
+        Some(other) => bail!("unknown profile command `{other}` (list, save, apply or delete)"),
     }
     Ok(())
 }
