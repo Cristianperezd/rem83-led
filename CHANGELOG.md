@@ -4,7 +4,7 @@ All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/) and the format is based on
 [Keep a Changelog](https://keepachangelog.com/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-16
 
 ### Added
 - Profiles: save the selected effect, brightness, speed and color under a name and switch back
@@ -104,6 +104,7 @@ First public release.
 - `probe` binary that lists the keyboard's HID interfaces without sending anything.
 - Inno Setup installer and portable executable, built and published by GitHub Actions.
 
+[0.2.0]: https://github.com/Cristianperezd/rem83-led/compare/v0.1.5...v0.2.0
 [0.1.5]: https://github.com/Cristianperezd/rem83-led/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/Cristianperezd/rem83-led/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/Cristianperezd/rem83-led/compare/v0.1.2...v0.1.3
