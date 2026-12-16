@@ -37,6 +37,7 @@ settings to the keyboard's own memory, so they persist without the app running.
 - **21 built-in effects**, including static, breathing, rainbow, ripples, waterfall and reactive.
 - **Brightness, speed and color** control: five levels each, and the keyboard's seven colors or rainbow.
 - **Live preview** of the selected effect on a rendered 75% layout before applying it.
+- **Profiles**: save an effect with its settings under a name and switch back to it in one click.
 - **Automatic backups** of the keyboard's original configuration, restorable at any time.
 - **Updates from the app**: checks GitHub for new releases and installs them with one click (can be turned off).
 - **Command-line interface** for scripting and shortcuts.
@@ -79,6 +80,11 @@ Launch **REM83 LED**, choose an effect, adjust brightness, speed and color
 style, and select **Apply changes**. The keyboard stores the setting internally, so the
 application can be closed afterwards.
 
+To keep a setting for later, select **Save as profile** and give it a name. Saved
+profiles appear as chips under the preview: click one to select it and then
+**Apply changes**, or right-click it to update it with the current settings or
+delete it. Profiles are stored in `%APPDATA%\rem83-led\profiles.txt`.
+
 ### Command line
 
 The same executable provides a command-line interface when called with arguments.
@@ -90,6 +96,10 @@ The same executable provides a command-line interface when called with arguments
 | `rem83-led modes` | List the available effects and their numbers. |
 | `rem83-led set <mode> [brightness] [speed] [color]` | Apply an effect. Brightness and speed range from `0` to `4`; color is `red`, `yellow`, `green`, `cyan`, `blue`, `magenta`, `white` or `rainbow`. |
 | `rem83-led restore <file.bin>` | Write a previously saved backup back to the keyboard. |
+| `rem83-led profile` | List the saved profiles. |
+| `rem83-led profile save <name> [<mode> <brightness> <speed> <color>]` | Save the keyboard's current effect as a profile, or the given settings. |
+| `rem83-led profile apply <name>` | Apply a saved profile. |
+| `rem83-led profile delete <name>` | Delete a saved profile. |
 | `rem83-led update [--check]` | Install the latest release, or only check for one. |
 | `rem83-led version` | Print the installed version. |
 
@@ -99,6 +109,10 @@ rem83-led set 3 4 2 rainbow
 
 # Static blue at full brightness
 rem83-led set 1 4 2 blue
+
+# Save a dim static blue as "Night" and apply it later
+rem83-led profile save Night 1 1 0 blue
+rem83-led profile apply Night
 ```
 
 ## How it works
@@ -199,7 +213,8 @@ Commit messages and pull request titles follow
 - [x] Palette color per effect
 - [ ] Custom RGB color (block `B8`)
 - [ ] Per-key lighting (block `BC`)
-- [ ] System tray integration and profiles
+- [x] Profiles
+- [ ] System tray integration
 
 Bug reports and hardware compatibility reports are welcome in
 [Issues](https://github.com/Cristianperezd/rem83-led/issues).

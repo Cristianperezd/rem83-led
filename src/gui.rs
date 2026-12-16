@@ -1,3 +1,4 @@
+use crate::profiles::{self, Profile};
 use crate::protocol::*;
 use crate::update::{format_version, Release};
 use crate::updater;
@@ -173,6 +174,13 @@ fn draw_keyboard(ui: &mut egui::Ui, mode: u8, p: ModeParams, t: f32, height: f32
             painter.rect_filled(case.expand(i as f32 * 5.0), Rounding::same(14.0 + i as f32 * 5.0), glow.gamma_multiply(a));
         }
     }
+    painter.text(
+        rect.left_bottom() + vec2(14.0, -10.0),
+        egui::Align2::LEFT_BOTTOM,
+        "Approximate preview",
+        egui::FontId::proportional(11.0),
+        TEXT_DIM,
+    );
     painter.rect_filled(case, Rounding::same(12.0), Color32::from_rgb(17, 18, 24));
     painter.rect_stroke(case, Rounding::same(12.0), Stroke::new(1.0_f32, BORDER));
 
@@ -214,6 +222,13 @@ struct App {
     /// Status messages from the update thread, shown in the status bar.
     update_msg: Arc<Mutex<Option<(String, bool)>>>,
     auto_check: bool,
+    profiles: Vec<Profile>,
+    /// Why `profiles.txt` could not be read. Saving is then disabled, so the file is not overwritten.
+    profiles_error: Option<String>,
+    /// Name typed for a new profile.
+    new_profile: String,
+    /// The name field is shown: `Some(true)` on the frame it appears (to focus it).
+    naming: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -238,7 +253,15 @@ impl App {
             update: Arc::new(Mutex::new(UpdateState::Idle)),
             update_msg: Arc::new(Mutex::new(None)),
             auto_check: updater::auto_check(),
+            profiles: Vec::new(),
+            profiles_error: None,
+            new_profile: String::new(),
+            naming: None,
         };
+        match profiles::load() {
+            Ok(list) => app.profiles = list,
+            Err(e) => app.profiles_error = Some(format!("{e:#}")),
+        }
         app.connect();
         if app.auto_check {
             app.check_updates(false);
@@ -387,6 +410,129 @@ impl App {
                 self.set_status("Original settings restored", true);
             }
             Err(e) => self.set_status(format!("Could not restore: {e:#}"), false),
+        }
+    }
+
+    /// Saves the selected effect and settings under the typed name.
+    fn save_profile(&mut self) {
+        let name = match profiles::validate_name(&self.new_profile) {
+            Ok(n) => n,
+            Err(e) => return self.set_status(format!("{e}"), false),
+        };
+        let mut list = self.profiles.clone();
+        let replaced = profiles::upsert(&mut list, Profile { name: name.clone(), mode: self.mode, params: self.params });
+        match profiles::save(&list) {
+            Ok(()) => {
+                self.profiles = list;
+                self.new_profile.clear();
+                let verb = if replaced { "Updated" } else { "Saved" };
+                self.set_status(format!("{verb} profile \"{name}\""), true);
+            }
+            Err(e) => self.set_status(format!("Could not save the profile: {e:#}"), false),
+        }
+    }
+
+    fn delete_profile(&mut self, name: &str) {
+        let mut list = self.profiles.clone();
+        profiles::remove(&mut list, name);
+        match profiles::save(&list) {
+            Ok(()) => {
+                self.profiles = list;
+                self.set_status(format!("Deleted profile \"{name}\""), true);
+            }
+            Err(e) => self.set_status(format!("Could not delete the profile: {e:#}"), false),
+        }
+    }
+
+    /// Saved profiles as chips (click to select, right-click to update or delete) and, at the
+    /// right, a button to save the current selection as a new one.
+    fn profiles_bar(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("PROFILES").size(12.0).color(TEXT_DIM).strong());
+        if let Some(e) = &self.profiles_error {
+            ui.label(RichText::new("Profiles could not be read").size(12.0).color(BAD)).on_hover_text(e);
+            return;
+        }
+        let save_w = if self.naming.is_some() { 330.0 } else { 140.0 };
+        let mut load = None;
+        let mut update = None;
+        let mut delete = None;
+        let chips_w = (ui.available_width() - save_w - 8.0).max(0.0);
+        ui.allocate_ui_with_layout(vec2(chips_w, 28.0), Layout::left_to_right(Align::Center), |ui| {
+            if self.profiles.is_empty() {
+                ui.label(RichText::new("Save the current settings to switch back to them in one click").size(12.0).color(TEXT_DIM));
+            }
+            egui::ScrollArea::horizontal().id_salt("profiles").show(ui, |ui| {
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for p in &self.profiles {
+                        let active = self.cfg.is_some() && (p.mode, p.params) == (self.mode, self.params);
+                        let chip = egui::Button::new(RichText::new(&p.name).size(12.5).color(if active { Color32::WHITE } else { Color32::from_gray(215) }))
+                            .fill(if active { Color32::from_rgb(40, 34, 70) } else { CARD })
+                            .stroke(Stroke::new(1.0_f32, if active { ACCENT } else { BORDER }))
+                            .rounding(Rounding::same(14.0));
+                        let hover = format!("{}\nClick to select it, then Apply changes. Right-click for more.", profiles::describe(p.mode, p.params));
+                        let resp = ui.add(chip).on_hover_text(hover);
+                        if resp.clicked() {
+                            load = Some((p.mode, p.params));
+                        }
+                        resp.context_menu(|ui| {
+                            if ui.button("Update with current settings").clicked() {
+                                update = Some(p.name.clone());
+                                ui.close_menu();
+                            }
+                            if ui.button("Delete").clicked() {
+                                delete = Some(p.name.clone());
+                                ui.close_menu();
+                            }
+                        });
+                    }
+                });
+            });
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if self.naming.is_none() {
+                let btn = egui::Button::new(RichText::new("+  Save as profile").size(12.5));
+                if ui.add(btn).on_hover_text("Saves the selected effect and settings under a name").clicked() {
+                    self.naming = Some(true);
+                    self.new_profile.clear();
+                }
+                return;
+            }
+            let cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+            let can_save = !self.new_profile.trim().is_empty();
+            let label = if profiles::find(&self.profiles, &self.new_profile).is_some() { "Replace" } else { "Save" };
+            let save = ui.add_enabled(can_save, egui::Button::new(RichText::new(label).color(Color32::WHITE)).fill(ACCENT)).clicked();
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut self.new_profile)
+                    .hint_text("Profile name")
+                    .char_limit(profiles::MAX_NAME_LEN)
+                    .desired_width(160.0),
+            );
+            // Focus the field when it appears.
+            if self.naming == Some(true) {
+                resp.request_focus();
+                self.naming = Some(false);
+            }
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if can_save && (save || enter) {
+                self.save_profile();
+                self.naming = None;
+            } else if cancel {
+                self.naming = None;
+                self.new_profile.clear();
+            }
+        });
+
+        if let Some((mode, params)) = load {
+            self.mode = mode;
+            self.params = params;
+        }
+        if let Some(name) = update {
+            self.new_profile = name;
+            self.save_profile();
+        }
+        if let Some(name) = delete {
+            self.delete_profile(&name);
         }
     }
 
@@ -625,7 +771,9 @@ impl eframe::App for App {
                 self.header(ui, t);
                 ui.add_space(12.0);
                 draw_keyboard(ui, self.mode, self.params, t, 190.0);
-                ui.label(RichText::new("Approximate preview").size(11.0).color(TEXT_DIM));
+                ui.add_enabled_ui(self.cfg.is_some(), |ui| {
+                    ui.allocate_ui_with_layout(vec2(ui.available_width(), 30.0), Layout::left_to_right(Align::Center), |ui| self.profiles_bar(ui));
+                });
                 ui.add_space(6.0);
 
                 let avail = ui.available_size();

@@ -4,6 +4,20 @@ All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/) and the format is based on
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Added
+- Profiles: save the selected effect, brightness, speed and color under a name and switch back
+  to it later. In the app they appear as chips under the preview (click to select, right-click
+  to update or delete, **Save as profile** to add one); on the command line there are
+  `rem83-led profile`, `profile save`, `profile apply` and `profile delete`. Applying a profile
+  goes through the same read, check and backup steps as any other change, and only the bytes
+  that `set` already writes in block `B6` change. Profiles are kept in
+  `%APPDATA%\rem83-led\profiles.txt`.
+
+### Changed
+- The "Approximate preview" caption is now inside the preview panel.
+
 ## [0.1.5] - 2026-12-11
 
 ### Added
