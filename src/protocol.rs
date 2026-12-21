@@ -54,6 +54,19 @@ pub fn mode_name(m: u8) -> &'static str {
     MODES.iter().find(|(v, _)| *v == m).map(|(_, n)| *n).unwrap_or("Unknown")
 }
 
+/// Parses an effect given by number or by name. Case, spaces, `-` and `_` are ignored in names,
+/// so "Rainbow wheel", `rainbow-wheel` and `rainbowwheel` are the same effect.
+pub fn parse_mode(s: &str) -> Option<u8> {
+    if let Ok(n) = s.trim().parse::<u8>() {
+        return MODES.iter().any(|(v, _)| *v == n).then_some(n);
+    }
+    let key = |s: &str| -> String {
+        s.chars().filter(|c| !matches!(c, ' ' | '-' | '_')).map(|c| c.to_ascii_lowercase()).collect()
+    };
+    let wanted = key(s);
+    MODES.iter().find(|(_, n)| key(n) == wanted).map(|(v, _)| *v)
+}
+
 /// Lighting config block as returned by the keyboard.
 #[derive(Clone)]
 pub struct LightingConfig(pub Vec<u8>);
@@ -342,6 +355,23 @@ mod tests {
         assert_eq!(c.0[0x28], 0x04); // blue
         c.set_params(2, ModeParams { color: 0x30, ..p });
         assert_eq!(c.0[0x28], 0x04); // unknown values never written
+    }
+
+    #[test]
+    fn effects_by_number_or_name() {
+        assert_eq!(parse_mode("0"), Some(0));
+        assert_eq!(parse_mode("20"), Some(0x14));
+        assert_eq!(parse_mode("21"), None);
+        assert_eq!(parse_mode("-1"), None);
+        for name in ["Rainbow wheel", "rainbow-wheel", "RAINBOW_WHEEL", "rainbowwheel"] {
+            assert_eq!(parse_mode(name), Some(6), "{name}");
+        }
+        assert_eq!(parse_mode("rainbow"), Some(3)); // whole names only
+        assert_eq!(parse_mode("rain"), None);
+        assert_eq!(parse_mode(""), None);
+        for (v, n) in MODES {
+            assert_eq!(parse_mode(n), Some(*v));
+        }
     }
 
     #[test]

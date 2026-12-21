@@ -94,7 +94,7 @@ The same executable provides a command-line interface when called with arguments
 | `rem83-led` | Open the graphical interface. |
 | `rem83-led dump` | Print the current lighting configuration (read-only). |
 | `rem83-led modes` | List the available effects and their numbers. |
-| `rem83-led set <mode> [brightness] [speed] [color]` | Apply an effect. Brightness and speed range from `0` to `4`; color is `red`, `yellow`, `green`, `cyan`, `blue`, `magenta`, `white` or `rainbow`. |
+| `rem83-led set <mode> [brightness] [speed] [color]` | Apply an effect, given by number or name (`6`, `rainbow-wheel`). Brightness and speed range from `0` to `4`; color is `red`, `yellow`, `green`, `cyan`, `blue`, `magenta`, `white` or `rainbow`. |
 | `rem83-led restore <file.bin>` | Write a previously saved backup back to the keyboard. |
 | `rem83-led profile` | List the saved profiles. |
 | `rem83-led profile save <name> [<mode> <brightness> <speed> <color>]` | Save the keyboard's current effect as a profile, or the given settings. |
@@ -102,16 +102,17 @@ The same executable provides a command-line interface when called with arguments
 | `rem83-led profile delete <name>` | Delete a saved profile. |
 | `rem83-led update [--check]` | Install the latest release, or only check for one. |
 | `rem83-led version` | Print the installed version. |
+| `rem83-led help` | List the commands. |
 
 ```powershell
 # Rainbow effect at full brightness and medium speed
-rem83-led set 3 4 2 rainbow
+rem83-led set rainbow 4 2 rainbow
 
 # Static blue at full brightness
-rem83-led set 1 4 2 blue
+rem83-led set static 4 2 blue
 
 # Save a dim static blue as "Night" and apply it later
-rem83-led profile save Night 1 1 0 blue
+rem83-led profile save Night static 1 0 blue
 rem83-led profile apply Night
 ```
 
