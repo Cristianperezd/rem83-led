@@ -30,6 +30,10 @@ Usage:
   rem83-led update                  Install the latest release, if newer
   rem83-led update --check          Only check whether a newer release exists
   rem83-led version                 Print the version
+  rem83-led help                    Show this help
+
+<mode> is an effect's number or name, as listed by `rem83-led modes`: 6, rainbow-wheel
+or \"Rainbow wheel\".
 ";
 
 /// With `windows_subsystem = "windows"` the process has no console, so for
@@ -87,10 +91,7 @@ fn cli(args: &[String]) -> Result<()> {
             }
         }
         "set" => {
-            let mode: u8 = args.get(1).map(|s| s.parse()).transpose()?.unwrap_or(1);
-            if mode as usize >= MODES.len() {
-                bail!("effect out of range (see `rem83-led modes`)");
-            }
+            let mode = args.get(1).map(|s| effect(s)).transpose()?.unwrap_or(1);
             let level = |i: usize| -> Result<Option<u8>> {
                 match args.get(i).map(|s| s.parse::<u8>()).transpose()? {
                     Some(v) if v > 4 => bail!("brightness and speed range from 0 to 4"),
@@ -143,9 +144,15 @@ fn cli(args: &[String]) -> Result<()> {
                 }
             }
         }
-        _ => print!("{USAGE}"),
+        "help" | "--help" | "-h" => print!("{USAGE}"),
+        other => bail!("unknown command `{other}` (see `rem83-led help`)"),
     }
     Ok(())
+}
+
+/// Effect argument of a command: its number or its name.
+fn effect(s: &str) -> Result<u8> {
+    parse_mode(s).ok_or_else(|| anyhow::anyhow!("unknown effect `{s}` (see `rem83-led modes`)"))
 }
 
 /// Reads the lighting block, checks it, saves a backup, selects `mode`, lets `edit` change its
@@ -199,13 +206,13 @@ fn profile_cli(args: &[String]) -> Result<()> {
                     let params = cfg.params(mode).unwrap_or(ModeParams { brightness: 0, speed: 0, color: 0 });
                     (mode, params)
                 }
-                [mode] if mode == "0" => (0, ModeParams { brightness: 0, speed: 0, color: 0 }),
+                [mode] if parse_mode(mode) == Some(0) => (0, ModeParams { brightness: 0, speed: 0, color: 0 }),
                 [mode, brightness, speed, color] => {
                     let color = parse_color(color).ok_or_else(|| {
                         anyhow::anyhow!("unknown color `{color}` (red, yellow, green, cyan, blue, magenta, white or rainbow)")
                     })?;
                     let params = ModeParams { brightness: brightness.parse()?, speed: speed.parse()?, color };
-                    (mode.parse()?, params)
+                    (effect(mode)?, params)
                 }
                 _ => bail!("give all of <mode> <brightness> <speed> <color>, or none to save the keyboard's current effect"),
             };
