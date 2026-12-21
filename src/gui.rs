@@ -216,7 +216,6 @@ struct App {
     mode: u8,
     params: ModeParams,
     applied: (u8, ModeParams),
-    backed_up: bool,
     status: (String, bool),
     update: Arc<Mutex<UpdateState>>,
     /// Status messages from the update thread, shown in the status bar.
@@ -250,7 +249,6 @@ impl App {
             mode: 3,
             params: p,
             applied: (3, p),
-            backed_up: false,
             status: (String::new(), true),
             update: Arc::new(Mutex::new(UpdateState::Idle)),
             update_msg: Arc::new(Mutex::new(None)),
@@ -375,12 +373,9 @@ impl App {
                 return;
             }
         };
-        if !self.backed_up {
-            if let Err(e) = save_backup(&cfg) {
-                self.set_status(format!("Could not save the backup; nothing was written: {e}"), false);
-                return;
-            }
-            self.backed_up = true;
+        if let Err(e) = save_backup(&cfg) {
+            self.set_status(format!("Could not save the backup; nothing was written: {e}"), false);
+            return;
         }
         cfg.set_mode(self.mode);
         cfg.set_params(self.mode, self.params);
