@@ -4,6 +4,22 @@ All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/) and the format is based on
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.3.0] - 2026-12-21
+
+### Added
+- Effects by name on the command line: `rem83-led set rainbow-wheel 4 2` does the same as
+  `rem83-led set 6 4 2`. Upper or lower case, spaces, `-` and `_` make no difference, and it
+  also works in `rem83-led profile save`.
+- `rem83-led help` (also `--help` and `-h`).
+
+### Changed
+- An unknown command is now an error with a non-zero exit code, so a typo in a script no
+  longer looks like a success. It used to print the help and exit normally.
+
+### Fixed
+- The app now saves a backup before every **Apply changes**, as the README says and as the
+  command line already did. It only saved one before the first change after opening.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added
@@ -104,6 +120,7 @@ First public release.
 - `probe` binary that lists the keyboard's HID interfaces without sending anything.
 - Inno Setup installer and portable executable, built and published by GitHub Actions.
 
+[0.3.0]: https://github.com/Cristianperezd/rem83-led/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Cristianperezd/rem83-led/compare/v0.1.5...v0.2.0
 [0.1.5]: https://github.com/Cristianperezd/rem83-led/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/Cristianperezd/rem83-led/compare/v0.1.3...v0.1.4
