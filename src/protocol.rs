@@ -152,6 +152,20 @@ impl LightingConfig {
         self.0[OFF_MODE] = mode;
     }
 
+    pub fn set_brightness(&mut self, level: u8) -> Result<()> {
+        if level > 4 {
+            bail!("brightness ranges from 0 to 4");
+        }
+        let mode = self.mode();
+        if mode == 0 {
+            bail!("lighting is off; select an effect first");
+        }
+        let i = Self::param_index(mode).ok_or_else(|| anyhow::anyhow!("unknown effect {mode}"))?;
+        // Preserve the speed nibble exactly, even for an unfamiliar firmware value.
+        self.0[i] = (self.0[i] & 0xF0) | level;
+        Ok(())
+    }
+
     pub fn set_params(&mut self, mode: u8, p: ModeParams) {
         if let Some(i) = Self::param_index(mode) {
             self.0[i] = (p.speed.min(4) << 4) | p.brightness.min(4);
@@ -355,6 +369,31 @@ mod tests {
         assert_eq!(c.0[0x28], 0x04); // blue
         c.set_params(2, ModeParams { color: 0x30, ..p });
         assert_eq!(c.0[0x28], 0x04); // unknown values never written
+    }
+
+    #[test]
+    fn brightness_only_changes_the_active_low_nibble() {
+        for mode in 1..=20 {
+            for level in 0..=4 {
+                let mut cfg = LightingConfig(vec![0xA5; CFG_LEN]);
+                cfg.set_mode(mode);
+                let mut expected = cfg.0.clone();
+                expected[0x25 + 2 * mode as usize] = 0xA0 | level;
+                cfg.set_brightness(level).unwrap();
+                assert_eq!(cfg.0, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_brightness_changes_leave_the_block_intact() {
+        for (mode, level) in [(0, 3), (21, 1), (255, 4), (1, 5), (20, 255)] {
+            let mut cfg = LightingConfig(vec![0; CFG_LEN]);
+            cfg.set_mode(mode);
+            let before = cfg.0.clone();
+            assert!(cfg.set_brightness(level).is_err());
+            assert_eq!(cfg.0, before);
+        }
     }
 
     #[test]

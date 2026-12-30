@@ -92,6 +92,8 @@ The same executable provides a command-line interface when called with arguments
 | Command | Description |
 | :--- | :--- |
 | `rem83-led` | Open the graphical interface. |
+| `rem83-led status` | Show the active effect, brightness, speed and color on one line (read-only). Shows `Off` when lighting is off. |
+| `rem83-led brightness <0-4>` | Change just the active effect's brightness. If lighting is off, select an effect first. |
 | `rem83-led dump` | Print the current lighting configuration (read-only). |
 | `rem83-led modes` | List the available effects and their numbers. |
 | `rem83-led set <mode> [brightness] [speed] [color]` | Apply an effect, given by number or name (`6`, `rainbow-wheel`). Brightness and speed range from `0` to `4`; color is `red`, `yellow`, `green`, `cyan`, `blue`, `magenta`, `white` or `rainbow`. |
@@ -105,6 +107,10 @@ The same executable provides a command-line interface when called with arguments
 | `rem83-led help` | List the commands. |
 
 ```powershell
+# Check the current effect and dim it without changing speed or color
+rem83-led status
+rem83-led brightness 1
+
 # Rainbow effect at full brightness and medium speed
 rem83-led set rainbow 4 2 rainbow
 
@@ -115,6 +121,9 @@ rem83-led set static 4 2 blue
 rem83-led profile save Night static 1 0 blue
 rem83-led profile apply Night
 ```
+
+Quote names containing spaces, for example `rem83-led profile apply "Night mode"`.
+Use `rem83-led set off` without brightness, speed or color.
 
 ## How it works
 

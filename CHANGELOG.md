@@ -4,6 +4,18 @@ All notable changes to this project are documented here.
 Versions follow [Semantic Versioning](https://semver.org/) and the format is based on
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Added
+- `rem83-led status` shows the current effect and its settings on one line.
+- `rem83-led brightness 0` through `4` changes the active effect's brightness while keeping
+  its speed and color. The command leaves the keyboard alone when lighting is off.
+
+### Fixed
+- A bare `set` no longer switches to Static. Extra arguments to `set`, `restore`,
+  `profile apply` and `profile delete` are rejected, as are settings after `set off`.
+- A misspelled `update --check` option now fails before checking for or installing an update.
+
 ## [0.3.0] - 2026-12-21
 
 ### Added
@@ -120,6 +132,7 @@ First public release.
 - `probe` binary that lists the keyboard's HID interfaces without sending anything.
 - Inno Setup installer and portable executable, built and published by GitHub Actions.
 
+[Unreleased]: https://github.com/Cristianperezd/rem83-led/compare/v0.3.0...HEAD
 [0.3.0]: https://github.com/Cristianperezd/rem83-led/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Cristianperezd/rem83-led/compare/v0.1.5...v0.2.0
 [0.1.5]: https://github.com/Cristianperezd/rem83-led/compare/v0.1.4...v0.1.5
