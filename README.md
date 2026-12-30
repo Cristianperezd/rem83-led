@@ -38,7 +38,7 @@ settings to the keyboard's own memory, so they persist without the app running.
 - **Brightness, speed and color** control: five levels each, and the keyboard's seven colors or rainbow.
 - **Live preview** of the selected effect on a rendered 75% layout before applying it.
 - **Profiles**: save an effect with its settings under a name and switch back to it in one click.
-- **Automatic backups** of the keyboard's original configuration, restorable at any time.
+- **Automatic backups** of the keyboard's original configuration, restorable at any time, and one-click undo of the last change.
 - **Updates from the app**: checks GitHub for new releases and installs them with one click (can be turned off).
 - **Command-line interface** for scripting and shortcuts.
 - **Single executable** of a few megabytes with no runtime dependencies.
@@ -77,8 +77,17 @@ expected one exactly. Other devices sharing the same USB ID are ignored.
 ### Graphical interface
 
 Launch **REM83 LED**, choose an effect, adjust brightness, speed and color
-style, and select **Apply changes**. The keyboard stores the setting internally, so the
-application can be closed afterwards.
+style, and select **Apply changes** (or press `Ctrl+Enter`). The keyboard stores the
+setting internally, so the application can be closed afterwards.
+
+**Discard** drops the changes you have not applied. **Undo last** writes back the
+settings the keyboard had before the last change, taken from its automatic backup, also
+after closing and reopening the application; using it again brings the change back.
+**Restore original** goes back to the settings from before the first change.
+
+The application notices when the keyboard is unplugged or connected, and keeps your
+unapplied changes meanwhile. `Tab` and `Space` reach and select every effect and
+setting, and `Ctrl` with `+`, `-` or `0` changes the text size.
 
 To keep a setting for later, select **Save as profile** and give it a name. Saved
 profiles appear as chips under the preview: click one to select it and then

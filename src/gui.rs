@@ -2,10 +2,12 @@ use crate::profiles::{self, Profile};
 use crate::protocol::*;
 use crate::update::{format_version, Release};
 use crate::updater;
+use crate::watch::{self, Watch};
 use eframe::egui::{
     self, ecolor::Hsva, vec2, Align, Color32, Layout, Rect, RichText, Rounding,
     Sense, Stroke,
 };
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 // ---------- Palette ----------
@@ -20,10 +22,15 @@ const OK: Color32 = Color32::from_rgb(64, 214, 140);
 const BAD: Color32 = Color32::from_rgb(255, 92, 112);
 const KEY_OFF: Color32 = Color32::from_rgb(30, 33, 44);
 
+/// Smallest window, in points. Everything still fits; the lists scroll.
+const MIN_SIZE: [f32; 2] = [640.0, 480.0];
+
+const NO_KEYBOARD: &str = "No REM83 keyboard found. Connect it by USB and it will be detected.";
+
 pub fn run() -> anyhow::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([900.0, 720.0])
-        .with_min_inner_size([720.0, 640.0])
+        .with_min_inner_size(MIN_SIZE)
         .with_title("REM83 LED");
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
         viewport = viewport.with_icon(Arc::new(icon));
@@ -68,6 +75,8 @@ fn apply_theme(ctx: &egui::Context) {
     style.visuals = v;
     style.spacing.item_spacing = vec2(8.0, 8.0);
     style.spacing.button_padding = vec2(12.0, 6.0);
+    // Always show where a list goes on, not only while hovering over it.
+    style.spacing.scroll.dormant_handle_opacity = 0.6;
     ctx.set_style(style);
 }
 
@@ -150,6 +159,20 @@ const LAYOUT: &[&[f32]] = &[
     &[1.25, 1.25, 1.25, 6.25, 1., 1., 1., 1., 1., 1.],
 ];
 
+/// Height of the preview given the space for the whole window content. It shrinks, and then
+/// disappears, before the effects and settings run out of room.
+fn preview_height(available: f32) -> Option<f32> {
+    let h = (available - 465.0).min(170.0);
+    (h >= 75.0).then_some(h)
+}
+
+/// Window height to use when `height` does not fit on a screen `monitor` tall, leaving room
+/// for the title bar and the taskbar (display scaling makes the screen smaller, in points).
+fn fit_height(height: f32, monitor: f32) -> Option<f32> {
+    let max = (monitor - 80.0).max(MIN_SIZE[1]);
+    (height > max).then_some(max)
+}
+
 fn draw_keyboard(ui: &mut egui::Ui, mode: u8, p: ModeParams, t: f32, height: f32) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -174,13 +197,11 @@ fn draw_keyboard(ui: &mut egui::Ui, mode: u8, p: ModeParams, t: f32, height: f32
             painter.rect_filled(case.expand(i as f32 * 5.0), Rounding::same(14.0 + i as f32 * 5.0), glow.gamma_multiply(a));
         }
     }
-    painter.text(
-        rect.left_bottom() + vec2(14.0, -10.0),
-        egui::Align2::LEFT_BOTTOM,
-        "Approximate preview",
-        egui::FontId::proportional(11.0),
-        TEXT_DIM,
-    );
+    let caption = painter.layout_no_wrap("Approximate preview".into(), egui::FontId::proportional(12.0), TEXT_DIM);
+    let at = rect.left_bottom() + vec2(14.0, -10.0 - caption.size().y);
+    if at.x + caption.size().x < case.left() {
+        painter.galley(at, caption, TEXT_DIM);
+    }
     painter.rect_filled(case, Rounding::same(12.0), Color32::from_rgb(17, 18, 24));
     painter.rect_stroke(case, Rounding::same(12.0), Stroke::new(1.0_f32, BORDER));
 
@@ -210,8 +231,56 @@ fn draw_keyboard(ui: &mut egui::Ui, mode: u8, p: ModeParams, t: f32, height: f32
 
 // ---------- App ----------
 
+/// Why a change was not made.
+struct Failed {
+    message: String,
+    /// The connection cannot be trusted any more.
+    reconnect: bool,
+}
+
+/// Reads the block from the keyboard, checks it, saves a backup and only then writes what `edit`
+/// makes of it. It is read again every time because the effect may have been changed on the
+/// keyboard itself (Fn shortcuts), and that must not be reverted.
+fn change(
+    kb: &dyn Lighting,
+    backups: &Path,
+    edit: impl FnOnce(LightingConfig) -> LightingConfig,
+) -> Result<LightingConfig, Failed> {
+    let current = kb.read_lighting().and_then(|c| c.validate().map(|()| c)).map_err(|e| Failed {
+        message: format!("Could not read the keyboard; nothing was written: {e:#}"),
+        reconnect: true,
+    })?;
+    save_backup_in(backups, &current).map_err(|e| Failed {
+        message: format!("Could not save the backup; nothing was written: {e:#}"),
+        reconnect: false,
+    })?;
+    let new = edit(current);
+    kb.write_lighting(&new)
+        .map_err(|e| Failed { message: format!("Write error: {e:#}"), reconnect: true })?;
+    Ok(new)
+}
+
+/// Whether two selections look the same on the keyboard. Off has no settings.
+fn same(a: (u8, ModeParams), b: (u8, ModeParams)) -> bool {
+    a.0 == b.0 && (a.0 == 0 || a.1 == b.1)
+}
+
+type Open = Box<dyn Fn() -> anyhow::Result<Box<dyn Lighting>>>;
+
 struct App {
-    kb: Option<Keyboard>,
+    open: Open,
+    kb: Option<Box<dyn Lighting>>,
+    backups: PathBuf,
+    /// Plugging and unplugging; `None` if it cannot be followed.
+    watch: Option<Watch>,
+    /// Time of the next look at the connected devices.
+    next_look: f64,
+    /// What the keyboard had before the last change, from the automatic backups.
+    previous: Option<LightingConfig>,
+    /// Scroll to the selected effect on the next frame.
+    reveal: bool,
+    /// The window height has been checked against the screen.
+    fitted: bool,
     cfg: Option<LightingConfig>,
     mode: u8,
     params: ModeParams,
@@ -228,8 +297,8 @@ struct App {
     new_profile: String,
     /// The name field is shown: `Some(true)` on the frame it appears (to focus it).
     naming: Option<bool>,
-    /// Height of the apply button and its note, from the last frame.
-    footer_height: f32,
+    /// The buttons at the bottom of the settings, from the last frame.
+    footer: Rect,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -242,23 +311,10 @@ enum UpdateState {
 
 impl App {
     fn new() -> Self {
-        let p = ModeParams { brightness: 4, speed: 2, color: RAINBOW };
-        let mut app = Self {
-            kb: None,
-            cfg: None,
-            mode: 3,
-            params: p,
-            applied: (3, p),
-            status: (String::new(), true),
-            update: Arc::new(Mutex::new(UpdateState::Idle)),
-            update_msg: Arc::new(Mutex::new(None)),
-            auto_check: updater::auto_check(),
-            profiles: Vec::new(),
-            profiles_error: None,
-            new_profile: String::new(),
-            naming: None,
-            footer_height: 0.0,
-        };
+        let open: Open = Box::new(|| Ok(Box::new(Keyboard::open()?)));
+        let mut app = Self::with(open, backup_dir());
+        app.watch = watch::interfaces().map(Watch::new);
+        app.auto_check = updater::auto_check();
         match profiles::load() {
             Ok(list) => app.profiles = list,
             Err(e) => app.profiles_error = Some(format!("{e:#}")),
@@ -270,8 +326,37 @@ impl App {
         app
     }
 
+    /// An app that is not connected yet and has not read anything from disk.
+    fn with(open: Open, backups: PathBuf) -> Self {
+        let p = ModeParams { brightness: 4, speed: 2, color: RAINBOW };
+        Self {
+            open,
+            kb: None,
+            backups,
+            watch: None,
+            next_look: 0.0,
+            previous: None,
+            reveal: true,
+            fitted: false,
+            cfg: None,
+            mode: 3,
+            params: p,
+            applied: (3, p),
+            status: (String::new(), true),
+            update: Arc::new(Mutex::new(UpdateState::Idle)),
+            update_msg: Arc::new(Mutex::new(None)),
+            auto_check: false,
+            profiles: Vec::new(),
+            profiles_error: None,
+            new_profile: String::new(),
+            naming: None,
+            footer: Rect::from_min_size(egui::Pos2::ZERO, vec2(0.0, 80.0)),
+        }
+    }
+
     /// Looks for a newer release in the background. `manual` reports "up to date" and errors
-    /// too; the automatic check at start-up stays quiet unless there is something new.
+    /// too; the automatic check at start-up only shows the update button, so it never replaces
+    /// a message about the keyboard.
     fn check_updates(&self, manual: bool) {
         let (state, msg) = (self.update.clone(), self.update_msg.clone());
         {
@@ -289,7 +374,7 @@ impl App {
             };
             *state.lock().unwrap() = next;
             let report = match result {
-                Ok(Some(r)) => Some((format!("Version {} is available", format_version(r.version)), true)),
+                Ok(Some(r)) if manual => Some((format!("Version {} is available", format_version(r.version)), true)),
                 Ok(None) if manual => Some((format!("REM83 LED {} is up to date", env!("CARGO_PKG_VERSION")), true)),
                 Err(e) if manual => Some((format!("Could not check for updates: {e}"), false)),
                 _ => None,
@@ -337,85 +422,134 @@ impl App {
         self.status = (msg.into(), ok);
     }
 
+    /// Reads the keyboard. A selection that was not applied yet is kept.
     fn connect(&mut self) {
-        self.cfg = None;
-        let result = Keyboard::open().and_then(|kb| {
+        let pending = self.pending();
+        let result = (self.open)().and_then(|kb| {
             let cfg = kb.read_lighting()?;
             cfg.validate()?;
             Ok((kb, cfg))
         });
         match result {
             Ok((kb, cfg)) => {
-                self.mode = cfg.mode();
-                if let Some(p) = cfg.params(self.mode) {
-                    self.params = p;
-                }
-                self.applied = (self.mode, self.params);
-                self.set_status(format!("Keyboard ready · current effect: {}", mode_name(self.mode)), true);
+                let selection = (self.mode, self.params);
                 self.kb = Some(kb);
-                self.cfg = Some(cfg);
+                self.show(cfg);
+                self.set_status(format!("Keyboard ready · current effect: {}", mode_name(self.mode)), true);
+                if pending {
+                    (self.mode, self.params) = selection;
+                    if self.dirty() {
+                        self.set_status("Keyboard ready · your changes are not applied yet", true);
+                    }
+                }
             }
             Err(e) => {
-                self.kb = None;
-                self.set_status(format!("{e:#}"), false);
+                let missing = self.watch.as_ref().is_some_and(|w| !w.present());
+                self.disconnect(if missing { NO_KEYBOARD.to_string() } else { format!("{e:#}") });
+            }
+        }
+    }
+
+    /// Drops the connection but keeps the selection, so it can be applied after reconnecting.
+    fn disconnect(&mut self, why: String) {
+        self.kb = None;
+        self.cfg = None;
+        self.previous = None;
+        self.set_status(why, false);
+    }
+
+    /// Follows the keyboard being unplugged or plugged in, given its interfaces present now.
+    fn devices_changed(&mut self, now: Vec<String>) {
+        let connected = self.kb.is_some();
+        match self.watch.as_mut().and_then(|w| w.update(now, connected)) {
+            Some(watch::Event::Lost) => self.disconnect(NO_KEYBOARD.into()),
+            Some(watch::Event::Arrived) => self.connect(),
+            None => {}
+        }
+    }
+
+    /// Takes `cfg`, just read from or written to the keyboard, as the current state and selects it.
+    fn show(&mut self, cfg: LightingConfig) {
+        self.previous = previous_settings(&self.backups, &cfg);
+        self.cfg = Some(cfg);
+        self.select_current();
+        self.applied = (self.mode, self.params);
+    }
+
+    /// Selects what the keyboard has, dropping any unapplied change.
+    fn select_current(&mut self) {
+        let Some(cfg) = &self.cfg else { return };
+        self.reveal |= self.mode != cfg.mode();
+        self.mode = cfg.mode();
+        if let Some(p) = cfg.params(self.mode) {
+            self.params = p;
+        }
+    }
+
+    /// Every change to the keyboard goes through here, see [`change`]. Returns whether it worked.
+    fn change(&mut self, edit: impl FnOnce(LightingConfig) -> LightingConfig) -> bool {
+        let Some(kb) = &self.kb else { return false };
+        match change(kb.as_ref(), &self.backups, edit) {
+            Ok(cfg) => {
+                self.show(cfg);
+                true
+            }
+            // The keyboard is not answering, or its state is unknown: read it again first.
+            Err(Failed { message, reconnect: true }) => {
+                self.disconnect(format!("{message}. Check the cable and select Reconnect."));
+                false
+            }
+            Err(Failed { message, .. }) => {
+                self.set_status(message, false);
+                false
             }
         }
     }
 
     fn apply(&mut self) {
-        let Some(kb) = &self.kb else { return };
-        // Read the block again right before writing: the effect may have been changed on the
-        // keyboard itself (Fn shortcuts) since we connected, and that must not be reverted.
-        let mut cfg = match kb.read_lighting().and_then(|c| c.validate().map(|()| c)) {
-            Ok(c) => c,
-            Err(e) => {
-                self.set_status(format!("Could not read the keyboard; nothing was written: {e:#}"), false);
-                return;
-            }
-        };
-        if let Err(e) = save_backup(&cfg) {
-            self.set_status(format!("Could not save the backup; nothing was written: {e}"), false);
-            return;
+        let (mode, params) = (self.mode, self.params);
+        if self.change(|mut cfg| {
+            cfg.set_mode(mode);
+            cfg.set_params(mode, params);
+            cfg
+        }) {
+            self.set_status(format!("Applied: {}", mode_name(mode)), true);
         }
-        cfg.set_mode(self.mode);
-        cfg.set_params(self.mode, self.params);
-        let result = kb.write_lighting(&cfg);
-        self.cfg = Some(cfg);
-        match result {
-            Ok(()) => {
-                self.applied = (self.mode, self.params);
-                self.set_status(format!("Applied: {}", mode_name(self.mode)), true);
-            }
-            Err(e) => self.set_status(format!("Write error: {e:#}"), false),
+    }
+
+    /// Writes back what the keyboard had before the last change. The state it replaces is
+    /// backed up like in any other change, so undoing twice brings the change back.
+    fn undo(&mut self) {
+        let Some(previous) = self.previous.clone() else { return };
+        if self.change(|_| previous) {
+            self.set_status(format!("Undone · back to {}", profiles::describe(self.mode, self.params)), true);
         }
     }
 
     fn restore(&mut self) {
-        let path = backup_dir().join("original.bin");
-        let result = load_backup(&path).and_then(|cfg| match &self.kb {
-            Some(kb) => {
-                // Keep what is being replaced, so a restore can be undone too.
-                let current = kb.read_lighting()?;
-                current.validate()?;
-                save_backup(&current)?;
-                kb.write_lighting(&cfg)
-            }
-            None => anyhow::bail!("keyboard not connected"),
-        });
-        match result {
-            Ok(()) => {
-                self.connect();
-                self.set_status("Original settings restored", true);
+        let path = self.backups.join("original.bin");
+        if !path.exists() {
+            return self.set_status("There is no original backup yet: it is saved before the first change", false);
+        }
+        match load_backup(&path) {
+            Ok(original) => {
+                if self.change(|_| original) {
+                    self.set_status("Original settings restored", true);
+                }
             }
             Err(e) => self.set_status(format!("Could not restore: {e:#}"), false),
         }
     }
 
     /// Saves the selected effect and settings under the typed name.
-    fn save_profile(&mut self) {
+    /// Returns whether it was saved.
+    fn save_profile(&mut self) -> bool {
         let name = match profiles::validate_name(&self.new_profile) {
             Ok(n) => n,
-            Err(e) => return self.set_status(format!("{e}"), false),
+            Err(e) => {
+                self.set_status(format!("Could not save the profile: {e}"), false);
+                return false;
+            }
         };
         // `update` reloads the file under a lock, so profiles saved from the command line
         // since start-up are kept (and now shown).
@@ -426,8 +560,12 @@ impl App {
                 self.new_profile.clear();
                 let verb = if replaced { "Updated" } else { "Saved" };
                 self.set_status(format!("{verb} profile \"{name}\""), true);
+                true
             }
-            Err(e) => self.set_status(format!("Could not save the profile: {e:#}"), false),
+            Err(e) => {
+                self.set_status(format!("Could not save the profile: {e:#}"), false);
+                false
+            }
         }
     }
 
@@ -456,19 +594,23 @@ impl App {
         let chips_w = (ui.available_width() - save_w - 8.0).max(0.0);
         ui.allocate_ui_with_layout(vec2(chips_w, 28.0), Layout::left_to_right(Align::Center), |ui| {
             if self.profiles.is_empty() {
-                ui.label(RichText::new("Save the current settings to switch back to them in one click").size(12.0).color(TEXT_DIM));
+                let hint = RichText::new("Save the current settings to switch back to them in one click").size(12.0).color(TEXT_DIM);
+                ui.add(egui::Label::new(hint).truncate());
             }
+            // The mouse wheel scrolls the chips sideways, without Shift.
+            ui.style_mut().always_scroll_the_only_direction = true;
             egui::ScrollArea::horizontal().id_salt("profiles").show(ui, |ui| {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     for p in &self.profiles {
-                        let active = self.cfg.is_some() && (p.mode, p.params) == (self.mode, self.params);
+                        let active = self.cfg.is_some() && same((p.mode, p.params), (self.mode, self.params));
                         let chip = egui::Button::new(RichText::new(&p.name).size(12.5).color(if active { Color32::WHITE } else { Color32::from_gray(215) }))
                             .fill(if active { Color32::from_rgb(40, 34, 70) } else { CARD })
                             .stroke(Stroke::new(1.0_f32, if active { ACCENT } else { BORDER }))
                             .rounding(Rounding::same(14.0));
                         let hover = format!("{}\nClick to select it, then Apply changes. Right-click for more.", profiles::describe(p.mode, p.params));
                         let resp = ui.add(chip).on_hover_text(hover);
+                        focus_ring(ui, &resp, 14.0);
                         if resp.clicked() {
                             load = Some((p.mode, p.params));
                         }
@@ -512,8 +654,8 @@ impl App {
             }
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if can_save && (save || enter) {
-                self.save_profile();
-                self.naming = None;
+                // If it fails, keep the name on screen so it can be corrected.
+                self.naming = if self.save_profile() { None } else { Some(true) };
             } else if cancel {
                 self.naming = None;
                 self.new_profile.clear();
@@ -534,7 +676,24 @@ impl App {
     }
 
     fn dirty(&self) -> bool {
-        self.cfg.is_some() && self.applied != (self.mode, self.params)
+        self.cfg.is_some() && self.pending()
+    }
+
+    /// The selection differs from what the keyboard had when it was last read.
+    fn pending(&self) -> bool {
+        !same(self.applied, (self.mode, self.params))
+    }
+
+    /// Selects an effect with the settings the keyboard has for it. Choosing the selected one
+    /// again keeps the settings being edited.
+    fn choose_effect(&mut self, mode: u8) {
+        if mode == self.mode {
+            return;
+        }
+        self.mode = mode;
+        if let Some(p) = self.cfg.as_ref().and_then(|c| c.params(mode)) {
+            self.params = p;
+        }
     }
 
     fn header(&mut self, ui: &mut egui::Ui, t: f32) {
@@ -577,16 +736,14 @@ impl App {
             egui::Grid::new("grid").spacing(vec2(GAP, GAP)).show(ui, |ui| {
                 for (i, (m, name)) in MODES.iter().enumerate() {
                     if self.effect_tile(ui, *m, name, tile_w, t) {
-                        self.mode = *m;
-                        if let Some(p) = self.cfg.as_ref().and_then(|c| c.params(*m)) {
-                            self.params = p;
-                        }
+                        self.choose_effect(*m);
                     }
                     if (i + 1) % cols == 0 {
                         ui.end_row();
                     }
                 }
             });
+            self.reveal = false;
         }));
     }
 
@@ -618,56 +775,82 @@ impl App {
             let c = effect_color(m, p, (i as f32 + 0.5) / n as f32, 0.5, i as u32 + m as u32 * 31, t);
             painter.rect_filled(r, Rounding::same(2.0), c);
         }
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, ui.is_enabled(), selected, name));
+        focus_ring(ui, &resp, 10.0);
+        if selected && self.reveal {
+            ui.scroll_to_rect(rect, Some(Align::Center));
+        }
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         resp.clicked()
     }
 
-    /// Settings panel, at least `height` tall, with the apply button at the bottom.
+    /// Settings panel, `height` tall: the settings scroll if they do not fit, and the buttons
+    /// below them are always visible.
     fn settings(&mut self, ui: &mut egui::Ui, height: f32) {
         panel(ui, height, |ui| {
-            // The panel's content is at least this tall (set by `panel`).
-            let (top, min_height) = (ui.cursor().top(), ui.min_rect().height());
-            ui.label(RichText::new(mode_name(self.mode)).size(18.0).strong().color(Color32::WHITE));
-
-            let enabled = self.mode != 0;
-            ui.add_enabled_ui(enabled, |ui| {
-                ui.label(RichText::new("Brightness").color(TEXT_DIM));
-                segmented(ui, &mut self.params.brightness, &["0", "1", "2", "3", "4"]);
-                ui.add_space(4.0);
-                ui.label(RichText::new("Speed").color(TEXT_DIM));
-                segmented(ui, &mut self.params.speed, &["0", "1", "2", "3", "4"]);
-                ui.add_space(4.0);
-                ui.label(RichText::new("Color").color(TEXT_DIM));
-                color_picker(ui, &mut self.params.color);
+            let room = ui.min_rect().height() - self.footer.height() - ui.spacing().item_spacing.y;
+            egui::ScrollArea::vertical().id_salt("settings").auto_shrink(false).max_height(room.max(0.0)).show(ui, |ui| {
+                ui.label(RichText::new(mode_name(self.mode)).size(18.0).strong().color(Color32::WHITE));
+                ui.add_enabled_ui(self.mode != 0, |ui| {
+                    ui.label(RichText::new("Brightness").color(TEXT_DIM));
+                    segmented(ui, &mut self.params.brightness, "Brightness");
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Speed").color(TEXT_DIM));
+                    segmented(ui, &mut self.params.speed, "Speed");
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Color").color(TEXT_DIM));
+                    color_picker(ui, &mut self.params.color);
+                });
             });
+            self.footer = ui.scope(|ui| self.footer(ui)).response.rect;
+        });
+    }
 
-            ui.add_space(4.0);
-            // When there is room, push the button and its note to the bottom of the card.
-            let spare = min_height - (ui.cursor().top() - top) - self.footer_height;
-            if spare > 0.0 {
-                ui.add_space(spare);
+    /// Apply, discard and undo. The buttons never move or change places, so a double click
+    /// cannot land on a different one.
+    fn footer(&mut self, ui: &mut egui::Ui) {
+        let dirty = self.dirty();
+        let label = match (self.cfg.is_some(), dirty) {
+            (false, _) => "Not connected",
+            (true, true) => "Apply changes",
+            (true, false) => "Applied",
+        };
+        let btn = egui::Button::new(RichText::new(label).size(15.0).strong().color(Color32::WHITE))
+            .fill(if dirty { ACCENT } else { CARD })
+            .rounding(Rounding::same(10.0))
+            .min_size(vec2(ui.available_width(), 40.0));
+        let resp = ui.add_enabled(self.cfg.is_some(), btn).on_hover_text("Writes the selection to the keyboard (Ctrl+Enter)");
+        focus_ring(ui, &resp, 10.0);
+        if resp.clicked() {
+            self.apply();
+        }
+        ui.horizontal(|ui| {
+            let size = vec2((ui.available_width() - ui.spacing().item_spacing.x) / 2.0, 28.0);
+            let button = |text: &str| egui::Button::new(RichText::new(text).size(12.5)).min_size(size);
+            let discard = ui
+                .add_enabled(dirty, button("Discard"))
+                .on_hover_text("Goes back to what the keyboard has now")
+                .on_disabled_hover_text("There are no unapplied changes");
+            if discard.clicked() {
+                self.select_current();
             }
-            let footer = ui.scope(|ui| {
-                let dirty = self.dirty();
-                let label = if dirty { "Apply changes" } else { "Applied" };
-                let btn = egui::Button::new(RichText::new(label).size(15.0).strong().color(Color32::WHITE))
-                    .fill(if dirty { ACCENT } else { CARD })
-                    .rounding(Rounding::same(10.0))
-                    .min_size(vec2(ui.available_width(), 40.0));
-                if ui.add_enabled(self.cfg.is_some(), btn).clicked() {
-                    self.apply();
-                }
-                // Always takes its line, so the button does not move when the note changes.
-                let note = match (self.cfg.is_some(), dirty) {
-                    (false, _) => " ",
-                    (true, true) => "You have unapplied changes",
-                    (true, false) => "No pending changes",
-                };
-                ui.label(RichText::new(note).size(12.0).color(TEXT_DIM));
+            let undo = ui.add_enabled(!dirty && self.previous.is_some(), button("Undo last")).on_disabled_hover_text(if dirty {
+                "Apply or discard your changes first"
+            } else {
+                "There is no earlier backup with different settings"
             });
-            self.footer_height = footer.response.rect.height();
+            let undo = match &self.previous {
+                Some(c) => {
+                    let p = c.params(c.mode()).unwrap_or(self.params);
+                    undo.on_hover_text(format!("Writes back the settings before the last change:\n{}", profiles::describe(c.mode(), p)))
+                }
+                None => undo,
+            };
+            if undo.clicked() {
+                self.undo();
+            }
         });
     }
 }
@@ -690,6 +873,17 @@ fn panel<R>(ui: &mut egui::Ui, height: f32, add: impl FnOnce(&mut egui::Ui) -> R
 
 fn section_label(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(12.0).color(TEXT_DIM).strong());
+}
+
+/// Outlines a widget selected with the keyboard and scrolls to it. egui only does the former,
+/// and only for its own widgets with their default border.
+fn focus_ring(ui: &egui::Ui, resp: &egui::Response, rounding: f32) {
+    if resp.has_focus() {
+        ui.painter().rect_stroke(resp.rect, Rounding::same(rounding), Stroke::new(2.0_f32, Color32::WHITE));
+    }
+    if resp.gained_focus() {
+        resp.scroll_to_me(None);
+    }
 }
 
 /// One swatch per palette color plus rainbow.
@@ -716,6 +910,8 @@ fn color_picker(ui: &mut egui::Ui, value: &mut u8) {
                     }
                 }
             }
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, ui.is_enabled(), *value == c, color_name(c)));
+            focus_ring(ui, &resp, 6.0);
             if *value == c {
                 painter.circle_stroke(center, r + 2.5, Stroke::new(2.0_f32, Color32::WHITE));
             } else if resp.hovered() {
@@ -728,7 +924,9 @@ fn color_picker(ui: &mut egui::Ui, value: &mut u8) {
     });
 }
 
-fn segmented(ui: &mut egui::Ui, value: &mut u8, labels: &[&str]) {
+/// Buttons for the levels 0 to 4 of the setting `name`.
+fn segmented(ui: &mut egui::Ui, value: &mut u8, name: &str) {
+    let labels = ["0", "1", "2", "3", "4"];
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let w = (ui.available_width() - 4.0 * (labels.len() as f32 - 1.0)) / labels.len() as f32;
@@ -737,7 +935,10 @@ fn segmented(ui: &mut egui::Ui, value: &mut u8, labels: &[&str]) {
             let btn = egui::Button::new(RichText::new(*l).color(if sel { Color32::WHITE } else { TEXT_DIM }))
                 .fill(if sel { ACCENT } else { CARD })
                 .min_size(vec2(w, 30.0));
-            if ui.add(btn).clicked() {
+            let resp = ui.add(btn);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, ui.is_enabled(), sel, format!("{name} {l}")));
+            focus_ring(ui, &resp, 8.0);
+            if resp.clicked() {
                 *value = i as u8;
             }
         }
@@ -746,6 +947,40 @@ fn segmented(ui: &mut egui::Ui, value: &mut u8, labels: &[&str]) {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.fitted {
+            self.fit_window(ctx);
+        }
+        let now = ctx.input(|i| i.time);
+        if self.watch.is_some() && now >= self.next_look {
+            self.next_look = now + 1.0;
+            if let Some(list) = watch::interfaces() {
+                self.devices_changed(list);
+            }
+        }
+        self.ui(ctx);
+    }
+}
+
+impl App {
+    /// Once at start-up: with display scaling the default window can be taller than the screen,
+    /// which would leave the apply button below its edge.
+    fn fit_window(&mut self, ctx: &egui::Context) {
+        let (monitor, inner, outer) = ctx.input(|i| (i.viewport().monitor_size, i.viewport().inner_rect, i.viewport().outer_rect));
+        let (Some(monitor), Some(inner)) = (monitor, inner) else { return };
+        self.fitted = true;
+        let Some(height) = fit_height(inner.height(), monitor.y) else { return };
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(inner.width(), height)));
+        // Positions count from the main screen; on another one its origin is not known.
+        if let Some(outer) = outer.filter(|o| Rect::from_min_size(egui::Pos2::ZERO, monitor).contains(o.min)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(outer.left(), 0.0)));
+        }
+    }
+
+    fn ui(&mut self, ctx: &egui::Context) {
+        // Before the widgets, which would take the Enter as a click.
+        if self.naming.is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)) && self.dirty() {
+            self.apply();
+        }
         let t = ctx.input(|i| i.time) as f32;
         if let Some(m) = self.update_msg.lock().unwrap().take() {
             self.status = m;
@@ -759,8 +994,6 @@ impl eframe::App for App {
             .frame(egui::Frame::none().fill(PANEL).inner_margin(vec2(16.0, 10.0)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let (msg, ok) = &self.status;
-                    ui.label(RichText::new(msg).color(if *ok { TEXT_DIM } else { BAD }));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let checking = *self.update.lock().unwrap() == UpdateState::Checking;
                         ui.menu_button(format!("v{}", env!("CARGO_PKG_VERSION")), |ui| {
@@ -786,6 +1019,11 @@ impl eframe::App for App {
                         {
                             self.restore();
                         }
+                        // The message gets the space that is left, in several lines if needed.
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            let (msg, ok) = &self.status;
+                            ui.add(egui::Label::new(RichText::new(msg).color(if *ok { TEXT_DIM } else { BAD })).wrap());
+                        });
                     });
                 });
             });
@@ -795,7 +1033,9 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 self.header(ui, t);
                 ui.add_space(12.0);
-                draw_keyboard(ui, self.mode, self.params, t, 170.0);
+                if let Some(height) = preview_height(ui.max_rect().height()) {
+                    draw_keyboard(ui, self.mode, self.params, t, height);
+                }
                 ui.add_enabled_ui(self.cfg.is_some(), |ui| {
                     ui.allocate_ui_with_layout(vec2(ui.available_width(), 30.0), Layout::left_to_right(Align::Center), |ui| self.profiles_bar(ui));
                 });
@@ -815,11 +1055,253 @@ impl eframe::App for App {
                     ui.allocate_ui_with_layout(vec2(right_w, avail.y), down, |ui| {
                         section_label(ui, "SETTINGS");
                         let height = ui.available_height();
-                        egui::ScrollArea::vertical()
-                            .id_salt("settings")
-                            .show(ui, |ui| ui.add_enabled_ui(self.cfg.is_some(), |ui| self.settings(ui, height)));
+                        ui.add_enabled_ui(self.cfg.is_some(), |ui| self.settings(ui, height));
                     });
                 });
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::bail;
+    use std::{cell::RefCell, path::PathBuf, rc::Rc};
+
+    /// In-memory keyboard: no test opens or writes to a real one.
+    #[derive(Default)]
+    struct Fake {
+        block: Vec<u8>,
+        writes: usize,
+        fail_read: bool,
+        fail_write: bool,
+    }
+
+    impl Lighting for Rc<RefCell<Fake>> {
+        fn read_lighting(&self) -> anyhow::Result<LightingConfig> {
+            if self.borrow().fail_read {
+                bail!("unplugged");
+            }
+            Ok(LightingConfig(self.borrow().block.clone()))
+        }
+
+        fn write_lighting(&self, cfg: &LightingConfig) -> anyhow::Result<()> {
+            if self.borrow().fail_write {
+                bail!("unplugged");
+            }
+            let mut fake = self.borrow_mut();
+            fake.block = cfg.0.clone();
+            fake.writes += 1;
+            Ok(())
+        }
+    }
+
+    const FULL: ModeParams = ModeParams { brightness: 4, speed: 2, color: RAINBOW };
+
+    /// An app connected to an in-memory keyboard showing Rainbow, with its backups in an empty
+    /// temporary folder.
+    fn app(tag: &str) -> (App, Rc<RefCell<Fake>>) {
+        let mut cfg = LightingConfig((0..CFG_LEN).map(|i| i as u8).collect());
+        (cfg.0[0], cfg.0[0x0E], cfg.0[0x0F]) = (6, 0x5A, 0xA5);
+        for (m, _) in MODES {
+            cfg.set_params(*m, FULL);
+        }
+        cfg.set_mode(3);
+        let fake = Rc::new(RefCell::new(Fake { block: cfg.0, ..Default::default() }));
+        let backups = std::env::temp_dir().join(format!("rem83-led-gui-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&backups);
+        let device = fake.clone();
+        let mut app = App::with(Box::new(move || Ok(Box::new(device.clone()))), backups);
+        app.connect();
+        (app, fake)
+    }
+
+    fn backups(app: &App) -> Vec<PathBuf> {
+        std::fs::read_dir(&app.backups).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default()
+    }
+
+    #[test]
+    fn undo_goes_back_and_forth() {
+        let (mut app, fake) = app("undo");
+        let original = fake.borrow().block.clone();
+        assert!(app.previous.is_none());
+        app.mode = 1;
+        app.params = ModeParams { brightness: 1, speed: 0, color: 4 };
+        assert!(app.dirty());
+        app.apply();
+        assert!(!app.dirty());
+        // Applying the same again must not make "undo" a no-op.
+        app.apply();
+        let changed = fake.borrow().block.clone();
+        assert_eq!(changed[0x15], 1);
+
+        app.undo();
+        assert_eq!(fake.borrow().block, original);
+        assert_eq!((app.mode, app.params), (3, FULL));
+        app.undo();
+        assert_eq!(fake.borrow().block, changed);
+        // One backup per write, plus `original.bin`.
+        assert_eq!(fake.borrow().writes, 4);
+        assert_eq!(backups(&app).len(), 5);
+        // It is still there after closing and opening the app.
+        app.connect();
+        assert_eq!(app.previous.as_ref().map(|c| c.mode()), Some(3));
+    }
+
+    #[test]
+    fn restore_original() {
+        let (mut app, fake) = app("restore");
+        app.restore();
+        assert!(app.status.0.contains("no original backup"), "{}", app.status.0);
+        assert_eq!(fake.borrow().writes, 0);
+        for mode in [1, 2] {
+            app.mode = mode;
+            app.apply();
+        }
+        app.mode = 9; // an unapplied change does not survive the restore
+        app.restore();
+        assert_eq!((app.mode, app.dirty(), fake.borrow().block[0x15]), (3, false, 3));
+        app.undo();
+        assert_eq!(app.mode, 2);
+    }
+
+    #[test]
+    fn apply_keeps_changes_made_on_the_keyboard() {
+        let (mut app, fake) = app("fn-keys");
+        fake.borrow_mut().block[0x25 + 2 * 5] = 0x11; // another effect, changed with Fn
+        app.mode = 1;
+        app.apply();
+        assert_eq!(fake.borrow().block[0x25 + 2 * 5], 0x11);
+    }
+
+    #[test]
+    fn nothing_is_written_without_a_valid_read_and_a_backup() {
+        let (mut app, fake) = app("refuse");
+        app.mode = 1;
+        fake.borrow_mut().fail_read = true;
+        app.apply();
+        assert!(app.kb.is_none() && app.cfg.is_none() && !app.status.1);
+
+        fake.borrow_mut().fail_read = false;
+        app.connect();
+        let good = std::mem::replace(&mut fake.borrow_mut().block[0x0E], 0);
+        app.apply();
+        assert!(app.kb.is_none() && app.status.0.contains("nothing was written"), "{}", app.status.0);
+        fake.borrow_mut().block[0x0E] = good;
+        app.connect();
+
+        // A file where the backups folder should be.
+        std::fs::write(&app.backups, "").unwrap();
+        app.apply();
+        assert!(app.kb.is_some() && app.status.0.contains("nothing was written"), "{}", app.status.0);
+        assert_eq!(fake.borrow().writes, 0);
+        assert!(app.dirty());
+        std::fs::remove_file(&app.backups).unwrap();
+    }
+
+    #[test]
+    fn unapplied_changes_survive_a_lost_connection() {
+        let (mut app, fake) = app("lost");
+        app.watch = Some(Watch::new(vec!["a".into()]));
+        app.mode = 18;
+        app.params.speed = 3;
+        let selection = (app.mode, app.params);
+        fake.borrow_mut().fail_write = true;
+        app.apply();
+        assert!(app.kb.is_none());
+        app.connect();
+        assert!(app.dirty());
+        assert_eq!((app.mode, app.params), selection);
+
+        app.devices_changed(vec![]);
+        assert_eq!((app.kb.is_none(), app.status.0.as_str()), (true, NO_KEYBOARD));
+        app.devices_changed(vec!["a".into()]);
+        app.devices_changed(vec!["a".into()]);
+        assert!(app.kb.is_some() && app.dirty());
+        assert_eq!((app.mode, app.params), selection);
+
+        app.select_current();
+        assert_eq!((app.mode, app.params, app.dirty()), (3, FULL, false));
+    }
+
+    #[test]
+    fn reconnecting_without_changes_shows_the_keyboard() {
+        let (mut app, fake) = app("reconnect");
+        fake.borrow_mut().block[0x15] = 7;
+        app.connect();
+        assert_eq!((app.mode, app.dirty()), (7, false));
+    }
+
+    #[test]
+    fn off_has_no_settings_to_compare() {
+        let other = ModeParams { brightness: 1, speed: 0, color: 4 };
+        assert!(same((0, FULL), (0, other)));
+        assert!(!same((1, FULL), (1, other)));
+        assert!(!same((0, FULL), (1, FULL)));
+    }
+
+    #[test]
+    fn choosing_the_selected_effect_again_keeps_its_settings() {
+        let (mut app, _) = app("again");
+        app.params.brightness = 1;
+        app.choose_effect(3);
+        assert_eq!(app.params.brightness, 1);
+        app.choose_effect(4);
+        assert_eq!((app.mode, app.params), (4, FULL));
+    }
+
+    #[test]
+    fn preview_makes_room_for_the_controls() {
+        assert_eq!(preview_height(1000.0), Some(170.0));
+        assert_eq!(preview_height(600.0), Some(135.0));
+        assert_eq!(preview_height(400.0), None);
+    }
+
+    #[test]
+    fn window_fits_the_screen() {
+        assert_eq!(fit_height(720.0, 1080.0), None);
+        // 1920x1080 at 150 %.
+        assert_eq!(fit_height(720.0, 720.0), Some(640.0));
+        assert_eq!(fit_height(720.0, 300.0), Some(MIN_SIZE[1]));
+    }
+
+    /// Runs one frame of the whole window without drawing it.
+    fn frame(app: &mut App, ctx: &egui::Context, size: [f32; 2], events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size.into())),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.ui(ctx));
+    }
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+        [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }).into()
+    }
+
+    #[test]
+    fn apply_is_always_visible() {
+        for size in [[900.0, 720.0], MIN_SIZE, [600.0, 480.0]] {
+            let (mut app, _) = app("visible");
+            let ctx = egui::Context::default();
+            apply_theme(&ctx);
+            for _ in 0..4 {
+                frame(&mut app, &ctx, size, vec![]);
+            }
+            let r = app.footer;
+            assert!(r.height() > 60.0 && r.bottom() < size[1] - 50.0 && r.right() < size[0], "{size:?}: {r:?}");
+        }
+    }
+
+    #[test]
+    fn ctrl_enter_applies_only_pending_changes() {
+        let (mut app, fake) = app("shortcut");
+        let ctx = egui::Context::default();
+        let press = || key(egui::Key::Enter, egui::Modifiers::COMMAND);
+        frame(&mut app, &ctx, [900.0, 720.0], press());
+        assert_eq!(fake.borrow().writes, 0);
+        app.mode = 1;
+        frame(&mut app, &ctx, [900.0, 720.0], press());
+        assert_eq!((fake.borrow().writes, app.dirty()), (1, false));
     }
 }

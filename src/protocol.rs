@@ -11,7 +11,7 @@
 
 use anyhow::{bail, Context, Result};
 use hidapi::{HidApi, HidDevice};
-use std::{path::PathBuf, thread, time::Duration};
+use std::{path::{Path, PathBuf}, thread, time::Duration};
 
 pub const VID: u16 = 0x258A;
 pub const PID: u16 = 0x0049;
@@ -177,6 +177,23 @@ impl LightingConfig {
     }
 }
 
+/// Reading and writing the lighting block. Implemented by [`Keyboard`], and by an in-memory
+/// stand-in in the tests.
+pub trait Lighting {
+    fn read_lighting(&self) -> Result<LightingConfig>;
+    fn write_lighting(&self, cfg: &LightingConfig) -> Result<()>;
+}
+
+impl Lighting for Keyboard {
+    fn read_lighting(&self) -> Result<LightingConfig> {
+        Keyboard::read_lighting(self)
+    }
+
+    fn write_lighting(&self, cfg: &LightingConfig) -> Result<()> {
+        Keyboard::write_lighting(self, cfg)
+    }
+}
+
 pub struct Keyboard {
     cmd: HidDevice, // collection with report 5 (commands)
     data: HidDevice, // collection with report 6 (1032-byte block)
@@ -289,8 +306,11 @@ pub fn backup_dir() -> PathBuf {
 
 /// Saves a copy of the block. The first time it also creates `original.bin`, which is never overwritten.
 pub fn save_backup(cfg: &LightingConfig) -> Result<PathBuf> {
-    let dir = backup_dir();
-    std::fs::create_dir_all(&dir)?;
+    save_backup_in(&backup_dir(), cfg)
+}
+
+pub fn save_backup_in(dir: &Path, cfg: &LightingConfig) -> Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
     let original = dir.join("original.bin");
     if !original.exists() {
         std::fs::write(&original, &cfg.0)?;
@@ -309,10 +329,36 @@ pub fn save_backup(cfg: &LightingConfig) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub fn load_backup(path: &std::path::Path) -> Result<LightingConfig> {
+pub fn load_backup(path: &Path) -> Result<LightingConfig> {
     let cfg = LightingConfig(std::fs::read(path)?);
     cfg.validate()?;
     Ok(cfg)
+}
+
+/// Sort key of an automatic backup's file name, `backup-<milliseconds>[-<n>].bin`.
+fn backup_order(name: &str) -> Option<(u128, u32)> {
+    let stem = name.strip_prefix("backup-")?.strip_suffix(".bin")?;
+    let (ts, n) = stem.split_once('-').unwrap_or((stem, "0"));
+    Some((ts.parse().ok()?, n.parse().ok()?))
+}
+
+/// The newest automatic backup whose active effect or settings differ from `current`: what the
+/// keyboard had before the last change that can be seen. Files that are not valid are skipped.
+pub fn previous_settings(dir: &Path, current: &LightingConfig) -> Option<LightingConfig> {
+    // Applying the same settings repeatedly leaves equal backups; do not read them all.
+    const MAX_READ: usize = 100;
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| Some((backup_order(e.file_name().to_str()?)?, e.path())))
+        .collect();
+    files.sort_unstable_by(|a, b| b.cmp(a));
+    let active = |c: &LightingConfig| (c.mode(), c.params(c.mode()));
+    files
+        .iter()
+        .take(MAX_READ)
+        .filter_map(|(_, path)| load_backup(path).ok())
+        .find(|c| active(c) != active(current))
 }
 
 pub fn hex(b: &[u8]) -> String {

@@ -6,6 +6,7 @@ mod profiles;
 mod protocol;
 mod update;
 mod updater;
+mod watch;
 
 use anyhow::{bail, Result};
 use protocol::*;
