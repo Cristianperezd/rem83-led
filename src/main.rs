@@ -16,6 +16,8 @@ rem83-led - lighting control for the REM83 keyboard (Sinowealth 258A:0049)
 Usage:
   rem83-led                         Open the graphical interface
   rem83-led dump                    Read and print the current settings (read-only)
+  rem83-led status                  Show the active effect and its settings (read-only)
+  rem83-led brightness <0-4>        Change only the active effect's brightness
   rem83-led modes                   List the effects and their numbers
   rem83-led set <mode> [brightness 0-4] [speed 0-4] [color]
                                     color: red, yellow, green, cyan, blue, magenta,
@@ -56,14 +58,37 @@ fn main() {
         return;
     }
     attach_console();
-    println!();
+    if args[0] != "status" {
+        println!();
+    }
     if let Err(e) = cli(&args) {
         eprintln!("Error: {e:#}");
         std::process::exit(1);
     }
 }
 
+/// Reject incomplete or extra arguments before opening a device, changing files or updating.
+fn check_args(args: &[String]) -> Result<()> {
+    let tail = &args[1..];
+    match args[0].as_str() {
+        "set" if !(1..=4).contains(&tail.len()) => bail!("expected set <mode> [brightness] [speed] [color]"),
+        "set" if parse_mode(&tail[0]) == Some(0) && tail.len() > 1 => bail!("Off takes no settings"),
+        "brightness" if tail.len() != 1 => bail!("expected brightness <0-4>"),
+        "status" if !tail.is_empty() => bail!("status takes no arguments"),
+        "restore" if tail.len() != 1 => bail!("expected restore <file.bin>"),
+        "update" if !tail.is_empty() && tail != ["--check"] => bail!("expected update [--check]"),
+        "profile" | "profiles" => match tail.first().map(String::as_str) {
+            Some("apply" | "delete") if tail.len() != 2 => bail!("expected profile {} <name>", tail[0]),
+            Some("list") if tail.len() != 1 => bail!("profile list takes no arguments"),
+            _ => {}
+        },
+        _ => {}
+    }
+    Ok(())
+}
+
 fn cli(args: &[String]) -> Result<()> {
+    check_args(args)?;
     match args[0].as_str() {
         "modes" => {
             for (v, n) in MODES {
@@ -90,8 +115,18 @@ fn cli(args: &[String]) -> Result<()> {
                 Err(e) => println!("\nValidation FAILED: {e}"),
             }
         }
+        "status" => {
+            let cfg = Keyboard::open()?.read_lighting()?;
+            println!("{}", status(&cfg)?);
+        }
+        "brightness" => {
+            let level = args[1].parse::<u8>().ok().filter(|v| *v <= 4)
+                .ok_or_else(|| anyhow::anyhow!("brightness ranges from 0 to 4"))?;
+            let backup = change_lighting(|cfg| cfg.set_brightness(level))?;
+            println!("Brightness {level}. Previous settings saved to: {}", backup.display());
+        }
         "set" => {
-            let mode = args.get(1).map(|s| effect(s)).transpose()?.unwrap_or(1);
+            let mode = effect(&args[1])?;
             let level = |i: usize| -> Result<Option<u8>> {
                 match args.get(i).map(|s| s.parse::<u8>()).transpose()? {
                     Some(v) if v > 4 => bail!("brightness and speed range from 0 to 4"),
@@ -155,27 +190,37 @@ fn effect(s: &str) -> Result<u8> {
     parse_mode(s).ok_or_else(|| anyhow::anyhow!("unknown effect `{s}` (see `rem83-led modes`)"))
 }
 
-/// Reads the lighting block, checks it, saves a backup, selects `mode`, lets `edit` change its
-/// settings and writes the block back. Returns the backup's path.
-fn write_effect(mode: u8, edit: impl FnOnce(&mut ModeParams) -> Result<()>) -> Result<std::path::PathBuf> {
-    let kb = Keyboard::open()?;
-    let mut cfg = kb.read_lighting()?;
+fn status(cfg: &LightingConfig) -> Result<String> {
     cfg.validate()?;
-    // Settle the new values before anything is written.
-    let params = match cfg.params(mode) {
-        Some(mut p) => {
-            edit(&mut p)?;
-            Some(p)
-        }
-        None => None,
-    };
-    let backup = save_backup(&cfg)?;
-    cfg.set_mode(mode);
-    if let Some(p) = params {
-        cfg.set_params(mode, p);
+    let mode = cfg.mode();
+    if mode == 0 {
+        return Ok(mode_name(mode).to_string());
     }
+    let params = cfg.params(mode).ok_or_else(|| anyhow::anyhow!("unknown effect {mode}"))?;
+    Ok(profiles::describe(mode, params))
+}
+
+/// Edit a copy so a failed edit stops before backup and the backup always contains the original.
+fn change_lighting(edit: impl FnOnce(&mut LightingConfig) -> Result<()>) -> Result<std::path::PathBuf> {
+    let kb = Keyboard::open()?;
+    let current = kb.read_lighting()?;
+    current.validate()?;
+    let mut cfg = current.clone();
+    edit(&mut cfg)?;
+    let backup = save_backup(&current)?;
     kb.write_lighting(&cfg)?;
     Ok(backup)
+}
+
+fn write_effect(mode: u8, edit: impl FnOnce(&mut ModeParams) -> Result<()>) -> Result<std::path::PathBuf> {
+    change_lighting(|cfg| {
+        cfg.set_mode(mode);
+        if let Some(mut p) = cfg.params(mode) {
+            edit(&mut p)?;
+            cfg.set_params(mode, p);
+        }
+        Ok(())
+    })
 }
 
 fn profile_cli(args: &[String]) -> Result<()> {
@@ -244,4 +289,44 @@ fn profile_cli(args: &[String]) -> Result<()> {
         Some(other) => bail!("unknown profile command `{other}` (list, save, apply or delete)"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_arguments_without_running_commands() {
+        let check = |line: &str| {
+            let args: Vec<_> = line.split_whitespace().map(String::from).collect();
+            check_args(&args)
+        };
+        for line in [
+            "set", "set off 1", "set 0 4 2 pink", "set static 4 2 blue extra",
+            "restore a.bin b.bin", "profile apply Night mode", "profiles delete Night mode",
+            "update --chek", "update --check extra", "brightness", "brightness 2 3", "status extra",
+        ] {
+            assert!(check(line).is_err(), "{line}");
+        }
+        for line in [
+            "set off", "set rainbow-wheel 4 2 blue", "restore a.bin", "profile apply Night",
+            "profiles delete Night", "update", "update --check", "brightness 0", "status",
+        ] {
+            assert!(check(line).is_ok(), "{line}");
+        }
+    }
+
+    #[test]
+    fn status_reports_only_the_active_effect() {
+        let mut cfg = LightingConfig(vec![0; CFG_LEN]);
+        cfg.0[..3].copy_from_slice(&[6, 0x83, 0xB6]);
+        assert!(status(&cfg).is_err());
+        cfg.0[0x0E..=0x0F].copy_from_slice(&[0x5A, 0xA5]);
+        assert_eq!(status(&cfg).unwrap(), "Off");
+        cfg.set_mode(6);
+        cfg.set_params(6, ModeParams { brightness: 1, speed: 3, color: 4 });
+        assert_eq!(status(&cfg).unwrap(), "Rainbow wheel · brightness 1 · speed 3 · Blue");
+        cfg.set_mode(21);
+        assert!(status(&cfg).is_err());
+    }
 }
