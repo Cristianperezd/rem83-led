@@ -10,8 +10,32 @@ Versions follow [Semantic Versioning](https://semver.org/) and the format is bas
 - `rem83-led status` shows the current effect and its settings on one line.
 - `rem83-led brightness 0` through `4` changes the active effect's brightness while keeping
   its speed and color. The command leaves the keyboard alone when lighting is off.
+- **Undo last** in the app writes back the settings the keyboard had before the last change,
+  from its automatic backup. It goes through the same read, check and backup steps, so using
+  it again brings the change back. It also works after reopening the app.
+- **Discard** drops the changes that have not been applied.
+- `Ctrl+Enter` applies the changes.
+- The app notices when the keyboard is unplugged or connected, and connects by itself. It
+  asks Windows for the list of devices once a second; that sends nothing to the keyboard.
+
+### Changed
+- The window can be as small as 640 × 480. The preview shrinks and then disappears to leave
+  room for the settings, and at start-up the window is shortened if the screen is too low for
+  it, as with display scaling.
+- The start-up check for updates only shows its button, and no longer replaces the message in
+  the status bar.
 
 ### Fixed
+- **Apply changes** was cut off in a low window or with larger text. It is now always visible.
+- Long error messages were drawn under the buttons of the status bar. They now wrap.
+- **Reconnect** no longer drops the changes that have not been applied, and choosing the
+  selected effect again no longer resets its settings.
+- After a failed read or write the app no longer says "Connected".
+- With lighting off, settings left over from another effect no longer count as changes.
+- Keyboard focus is visible on effects, colors and profiles, and the lists scroll to it.
+  Screen readers get their names.
+- The effect in use is scrolled into view when the app opens.
+- A profile name that is not valid stays in its field to be corrected.
 - A bare `set` no longer switches to Static. Extra arguments to `set`, `restore`,
   `profile apply` and `profile delete` are rejected, as are settings after `set off`.
 - A misspelled `update --check` option now fails before checking for or installing an update.
